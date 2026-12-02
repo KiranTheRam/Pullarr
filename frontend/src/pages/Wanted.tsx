@@ -34,7 +34,7 @@ export default function Wanted() {
             hint={scope === "automatic" ? "All released, monitored issues in monitored series are downloaded." : undefined}
           />
         ) : (
-          <DataTable>
+          <DataTable className="card-table wanted-table">
             <thead>
               <tr>
                 <th style={{ width: 280 }}>Series</th>
@@ -46,14 +46,14 @@ export default function Wanted() {
             <tbody>
               {data.map((w) => (
                 <tr key={w.issue_id}>
-                  <td>
+                  <td className="cell-series">
                     <Link to={`/series/${w.series_id}`} style={{ color: "var(--info)" }}>
                       {w.series_title}
                     </Link>
                   </td>
-                  <td>{issueLabel(w.number, w.volume, w.display_number)}</td>
-                  <td style={{ color: "var(--text-dim)" }}>{w.title || "—"}</td>
-                  <td>
+                  <td className="cell-issue">{issueLabel(w.number, w.volume, w.display_number)}</td>
+                  <td className="cell-wtitle" style={{ color: "var(--text-dim)" }}>{w.title || "—"}</td>
+                  <td className="cell-status">
                     {scope === "future" ? (
                       w.released_at ? new Date(w.released_at).toLocaleDateString() : "Unknown"
                     ) : (

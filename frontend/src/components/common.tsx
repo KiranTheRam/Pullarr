@@ -1,38 +1,16 @@
 import { Icon } from "./Icon";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 
-export function Toolbar({
-  title,
-  className = "",
-  actionsLabel,
-  children,
-}: {
+export function Toolbar({ title, className = "", children }: {
   title?: string;
   className?: string;
-  actionsLabel?: string;
   children?: ReactNode;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const actionsId = useId();
-  const actionsButton = useRef<HTMLButtonElement>(null);
-  return (
-    <div className={`toolbar${className ? ` ${className}` : ""}`}>
-      {title && <h1>{title}</h1>}
-      {actionsLabel ? <>
-        <button ref={actionsButton} className="btn toolbar-menu-toggle" aria-expanded={expanded} aria-controls={actionsId} onClick={() => setExpanded(!expanded)}>
-          {actionsLabel} <Icon name="chevron-down" />
-        </button>
-        <div id={actionsId} className={`toolbar-menu${expanded ? " expanded" : ""}`} onClick={(event) => {
-          if ((event.target as HTMLElement).closest("button")) {
-            setExpanded(false);
-            // Dialogs can return focus to this visible control after the menu closes.
-            if (actionsButton.current?.offsetParent) actionsButton.current.focus();
-          }
-        }}>{children}</div>
-      </> : children}
-    </div>
-  );
+  return <div className={`toolbar${className ? ` ${className}` : ""}`}>
+    {title && <h1>{title}</h1>}
+    {children}
+  </div>;
 }
 
 export function Spinner() {

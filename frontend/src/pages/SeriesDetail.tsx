@@ -241,7 +241,7 @@ export function InteractiveSearch({
               </button>
             </div>
           )}
-          <DataTable>
+          <DataTable className="card-table release-table">
             <thead>
               <tr>
                 {ddlSelectable.length > 0 && <th style={{ width: 42 }}></th>}
@@ -255,7 +255,7 @@ export function InteractiveSearch({
               {visibleReleases.map((r, i) => (
                 <tr key={`${r.source_name}-${r.external_id || r.magnet || i}`}>
                   {ddlSelectable.length > 0 && (
-                    <td>
+                    <td className="cell-select">
                       {r.kind === "ddl" && (
                         <input
                           type="checkbox"
@@ -266,7 +266,7 @@ export function InteractiveSearch({
                       )}
                     </td>
                   )}
-                  <td>
+                  <td className="cell-rtitle">
                     {r.url ? (
                       <a href={r.url} target="_blank" rel="noreferrer" style={{ color: "var(--info)" }}>
                         {r.title}
@@ -284,9 +284,9 @@ export function InteractiveSearch({
                       <span className="tag" title="Collected edition (TPB)">TPB</span>
                     )}
                   </td>
-                  <td>{r.kind === "torrent" ? formatBytes(r.size_bytes) : r.size_text || "—"}</td>
-                  <td>{r.kind === "torrent" ? `${r.seeders}/${r.leechers}` : r.year ?? "—"}</td>
-                  <td>
+                  <td className="cell-size">{r.kind === "torrent" ? formatBytes(r.size_bytes) : r.size_text || "—"}</td>
+                  <td className="cell-peers">{r.kind === "torrent" ? `${r.seeders}/${r.leechers}` : r.year ?? "—"}</td>
+                  <td className="cell-grab">
                     <button
                       className="btn icon-btn"
                       title="Grab"
@@ -314,15 +314,15 @@ function TorrentSearchOptions({ series, onChanged }: { series: SeriesDetailType;
     mutationFn: () => api.put(`/series/${series.id}`, { search_title: title, search_templates: templates }),
     onSuccess: onChanged,
   });
-  return <details style={{ marginTop: 12 }}>
-    <summary>Torrent search options</summary>
+  return <section className="automation-section">
+    <h3>Torrent search options</h3>
     <div className="form-row"><label htmlFor="search-title">Search title</label><input type="text" id="search-title" placeholder={series.title} value={title} onChange={(e) => setTitle(e.target.value)} /></div>
     <div className="form-row"><label htmlFor="search-templates">Query templates</label><textarea id="search-templates" placeholder="Use the templates from Settings" value={templates} onChange={(e) => setTemplates(e.target.value)} /></div>
     <p className="section-hint">One variant per line, tried until results are found. Tokens: {"{series}, {issue}, {year}"}. Example: {"{series} T{issue:02d}"}. Leave blank to use Settings.</p>
     {save.isError && <div className="error-banner">{(save.error as Error).message}</div>}
     {save.isSuccess && <span role="status">Saved </span>}
     <button className="btn sm" disabled={save.isPending} onClick={() => save.mutate()}>Save search options</button>
-  </details>;
+  </section>;
 }
 
 function groupByVolume(issues: Issue[]): { volume: number | null; issues: Issue[] }[] {
@@ -353,6 +353,7 @@ export default function SeriesDetail() {
   const [showRename, setShowRename] = useState(false);
   const [showFiles, setShowFiles] = useState(() => new URLSearchParams(location.search).get("files") === "1");
   const [showSources, setShowSources] = useState(false);
+  const [showAutomation, setShowAutomation] = useState(false);
   const [showCleanup, setShowCleanup] = useState(false);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [workNotice, setWorkNotice] = useState<string | null>(null);
@@ -503,7 +504,7 @@ export default function SeriesDetail() {
     );
     if (!filtered.length) return <p style={{ color: "var(--text-dim)", padding: 12 }}>No issues match this filter.</p>;
     return (
-    <DataTable className="issue-table">
+    <DataTable className="card-table issue-table">
       <thead>
         <tr>
           <th style={{ width: 36 }}></th>
@@ -516,7 +517,7 @@ export default function SeriesDetail() {
       <tbody>
         {filtered.map((ch) => (
           <tr key={ch.id}>
-            <td>
+            <td className="cell-monitor">
               <button
                 className={`monitor-toggle${ch.monitored ? " on" : ""}`}
                 title={ch.monitored ? "Monitored" : "Unmonitored"}
@@ -528,7 +529,7 @@ export default function SeriesDetail() {
                 <Icon name={ch.monitored ? "bookmark" : "bookmark-off"} />
               </button>
             </td>
-            <td>
+            <td className="cell-issue">
               {ch.downloaded && ch.file_path && !isVolumeArchive(ch.file_path) ? (
                 <button
                   className="link-text"
@@ -549,10 +550,10 @@ export default function SeriesDetail() {
                 </div>
               )}
             </td>
-            <td style={{ color: ch.title ? "inherit" : "var(--text-faint)" }}>
+            <td className="cell-title" style={{ color: ch.title ? "inherit" : "var(--text-faint)" }}>
               {ch.title || "—"}
             </td>
-            <td>
+            <td className="cell-status">
               {ch.downloaded ? (
                 <span className="pill green" title={ch.file_path}>
                   Downloaded
@@ -561,7 +562,7 @@ export default function SeriesDetail() {
                 <span className="pill gray">Missing</span>
               )}
             </td>
-            <td>
+            <td className="cell-actions">
               <button
                 className="btn icon-btn"
                 title="Interactive search"
@@ -585,7 +586,7 @@ export default function SeriesDetail() {
 
   return (
     <>
-      <Toolbar className="series-toolbar" actionsLabel="Series actions">
+      <Toolbar className="series-toolbar">
         <button
           className="btn"
           title="Refresh metadata, source links, issues, and library state"
@@ -637,6 +638,9 @@ export default function SeriesDetail() {
           onClick={() => setSearch({ title: `${series.title} (all releases)` })}
         >
           <Icon name="search" /> Search Releases
+        </button>
+        <button className="btn" onClick={() => setShowAutomation(true)}>
+          <Icon name="settings" /> Automation
         </button>
         <button
           className="btn"
@@ -730,17 +734,19 @@ export default function SeriesDetail() {
         <div className={`series-header${hasTopBanners ? "" : " flush-top"}`}>
           {series.cover_url && <img className="cover" src={series.cover_url} alt="" />}
           <div className="series-info">
-            <h2>
-              {series.title}{" "}
-              {series.year && <span style={{ color: "var(--text-dim)" }}>({series.year})</span>}
-            </h2>
-            <div className="series-meta">
-              <span className={`pill ${statusPill[series.status] ?? "gray"}`}>{series.status}</span>
-              <span>
-                {series.downloaded_count} / {series.issue_count} issues
-              </span>
-              {series.publisher && <span>{series.publisher}</span>}
-              {series.metron_id && <span className="tag">Metron enriched</span>}
+            <div className="series-title-block">
+              <h2>
+                {series.title}{" "}
+                {series.year && <span style={{ color: "var(--text-dim)" }}>({series.year})</span>}
+              </h2>
+              <div className="series-meta">
+                <span className={`pill ${statusPill[series.status] ?? "gray"}`}>{series.status}</span>
+                <span>
+                  {series.downloaded_count} / {series.issue_count} issues
+                </span>
+                {series.publisher && <span>{series.publisher}</span>}
+                {series.metron_id && <span className="tag">Metron enriched</span>}
+              </div>
             </div>
             <div style={{ marginBottom: 10 }}>
               {series.genres
@@ -764,8 +770,6 @@ export default function SeriesDetail() {
               </button>
             </div>
             <FoldersPanel seriesId={seriesId} onChanged={invalidate} />
-            <SeriesMonitoring series={series} onChanged={invalidate} />
-            <TorrentSearchOptions key={series.id} series={series} onChanged={invalidate} />
           </div>
         </div>
 
@@ -859,6 +863,10 @@ export default function SeriesDetail() {
           onGrabbed={(count) => setGrabNotice({ seriesId, count })}
         />
       )}
+      {showAutomation && <Modal title="Series automation" onClose={() => setShowAutomation(false)}>
+        <SeriesMonitoring series={series} onChanged={invalidate} />
+        <TorrentSearchOptions key={series.id} series={series} onChanged={invalidate} />
+      </Modal>}
       {showRename && (
         <RenameModal seriesId={seriesId} onClose={() => setShowRename(false)} onDone={invalidate} />
       )}

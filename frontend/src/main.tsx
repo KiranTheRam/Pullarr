@@ -5,6 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { initClient } from "./api/client";
 import "./index.css";
+import "./mobile.css";
 
 // A navigation-only offline fallback; live API and authenticated HTML are never cached.
 if (import.meta.env.PROD && "serviceWorker" in navigator) {

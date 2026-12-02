@@ -6,7 +6,7 @@ import { resolve, extname } from "node:path";
 const title = "Injustice: Gods Among Us — The Complete Collection";
 const path = "/comics/" + "LongUnbrokenSeriesFolderName".repeat(5);
 const issue = { id: 1, number: 36, display_number: "36", volume: null, title: "Chapter 36: " + "LongTitle".repeat(20), monitored: true, downloaded: false, file_path: "" };
-const series = { id: 1, title, year: 2013, cover_url: "/pwa-192x192.png", description: "A digital first series.", status: "finished", publisher: "DC Comics", genres: "Super-Hero", monitored: true, monitor_mode: "all", monitor_from: null, issue_count: 36, downloaded_count: 0, issues: [issue], source_links: [{ id: 1, source_name: "getcomics", external_title: title }], folder_name: path, root_folder_id: 1 };
+const series = { id: 1, title, year: 2013, cover_url: "/fixture-cover.svg", description: "A digital first series.", status: "finished", publisher: "DC Comics", genres: "Super-Hero", monitored: true, monitor_mode: "all", monitor_from: null, issue_count: 36, downloaded_count: 0, issues: [issue], source_links: [{ id: 1, source_name: "getcomics", external_title: title }], folder_name: path, root_folder_id: 1 };
 const download = { id: 1, series_id: 1, series_title: title, title: title.repeat(3), source_name: "getcomics", status: "downloading", kind: "direct", progress: .42, attempt_count: 1, error: "", created_at: "2026-12-02T12:00:00Z" };
 
 
@@ -15,6 +15,11 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
 createServer(async (request, response) => {
   const url = new URL(request.url, "http://127.0.0.1:4173");
   response.setHeader("Cache-Control", "no-store");
+  if (url.pathname === "/fixture-cover.svg") {
+    response.setHeader("Content-Type", "image/svg+xml");
+    response.end('<svg xmlns="http://www.w3.org/2000/svg" width="208" height="312" viewBox="0 0 208 312"><rect width="208" height="312" fill="#28374d"/><path d="M0 240 208 80v232H0z" fill="#172333"/><text x="104" y="100" text-anchor="middle" fill="#e1e2e6" font-family="sans-serif" font-size="25" font-weight="bold">INJUSTICE</text><text x="104" y="128" text-anchor="middle" fill="#9099a8" font-family="sans-serif" font-size="12">GODS AMONG US</text><text x="104" y="286" text-anchor="middle" fill="#9099a8" font-family="sans-serif" font-size="12">LAYOUT TEST COVER</text></svg>');
+    return;
+  }
   if (url.pathname === "/initialize.json") {
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify({ apiKey: "", authMode: "external", version: "test" }));
