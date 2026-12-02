@@ -257,7 +257,10 @@ FastAPI app serves when present.
 
 Pullarr can be installed from Safari's **Add to Home Screen** or a compatible
 browser's install menu. Phone layouts use bottom navigation, wrapping controls,
-and labelled table rows. Use HTTPS for service-worker support (localhost also
+compact list cards, and bottom-sheet dialogs following Mangarr's mobile design.
+Series monitoring and torrent query settings are in **Automation**; folder import
+is on **Add New**. The series action strip scrolls independently of the page.
+Use HTTPS for service-worker support (localhost also
 works for development). The production build provides a reconnect screen if a
 navigation fails; it caches only that screen, never library data, API responses,
 or authenticated pages. Library operations require a connection to the server.

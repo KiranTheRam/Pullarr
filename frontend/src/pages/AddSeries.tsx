@@ -1,7 +1,7 @@
 import { Icon } from "../components/Icon";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { FolderPreview, MetadataResult, MonitorMode, RootFolder } from "../api/types";
 import { FolderBrowser } from "../components/FolderBrowser";
@@ -232,7 +232,7 @@ export default function AddSeries() {
 
   return (
     <>
-      <Toolbar title="Add New Series" />
+      <Toolbar title="Add New Series"><Link to="/library/import" className="btn">Import folders</Link></Toolbar>
       <div className="content">
         <form
           onSubmit={(e) => {

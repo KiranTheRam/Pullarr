@@ -6,8 +6,9 @@ async function press(control: Locator) {
 }
 
 async function fitsScreen(page: Page) {
+  if (await page.locator(".modal").count()) await expect(page.locator(".modal").last()).toHaveCSS("transform", "none");
   const overflow = await page.evaluate(() => {
-    const targets = [document.documentElement, document.body, ...document.querySelectorAll<HTMLElement>(".content, .toolbar, .modal-body, .table-region")];
+    const targets = [document.documentElement, document.body, ...document.querySelectorAll<HTMLElement>(".content, .toolbar:not(.series-toolbar), .modal-body, .table-region")];
     return targets.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => ({ element: el.className || el.tagName, width: el.clientWidth, scroll: el.scrollWidth }));
   });
   expect(overflow).toEqual([]);
@@ -37,15 +38,13 @@ test("series actions, issue search and management dialogs fit", async ({ page })
   await expect(page.locator(".issue-table")).toBeVisible();
   if (page.viewportSize()!.width <= 1024) {
     const cover = await page.locator("img.cover").boundingBox();
-    expect(cover!.width).toBe(110);
+    expect(cover!.width).toBe(104);
     expect(await page.locator(".issue-table td").nth(1).evaluate((el) => getComputedStyle(el, "::before").display)).toBe("none");
-    expect(await page.locator(".series-info").evaluate((el) => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(cover!.y + cover!.height);
-    await press(page.getByRole("button", { name: "Series actions" }));
-    await fitsScreen(page);
+    const title = await page.locator(".series-title-block").boundingBox();
+    expect(title!.x).toBeGreaterThanOrEqual(cover!.x + cover!.width);
+    expect(await page.locator(".series-header").evaluate((el) => getComputedStyle(el).display)).toBe("grid");
   }
   for (const label of ["Files", "Rename", "Clean up", "Search Releases"]) {
-    const toggle = page.getByRole("button", { name: "Series actions" });
-    if (await toggle.isVisible() && await toggle.getAttribute("aria-expanded") === "false") await press(toggle);
     await press(page.getByRole("button", { name: label, exact: true }));
     await expect(page.getByRole("dialog")).toBeVisible();
     await expect(page.locator(".modal-body .spinner")).toHaveCount(0);
@@ -107,13 +106,37 @@ test("safe areas and a shorter viewport keep controls clear", async ({ page }) =
   expect(await page.locator(".toolbar").evaluate((el) => parseFloat(getComputedStyle(el).paddingTop))).toBeGreaterThanOrEqual(47);
   expect(await page.locator(".sidebar").evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom))).toBe(34);
   await page.setViewportSize({ width: page.viewportSize()!.width, height: 360 });
-  await press(page.getByRole("button", { name: "Series actions" }));
   await press(page.getByRole("button", { name: "Files", exact: true }));
   await expect(page.getByRole("dialog")).toBeVisible();
   await fitsScreen(page);
   const dialog = await page.getByRole("dialog").boundingBox();
   expect(dialog!.y).toBeGreaterThanOrEqual(47);
-  expect(dialog!.y + dialog!.height).toBeLessThanOrEqual(360 - 34 + 1);
+  expect(dialog!.y + dialog!.height).toBeLessThanOrEqual(361);
+  expect(await page.locator(".modal-body").evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom))).toBeGreaterThanOrEqual(34);
   await press(page.getByRole("button", { name: "Close dialog" }));
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("Mangarr-style sheets and automation keep the series page compact", async ({ page }) => {
+  await page.goto("/series/1");
+  await expect(page.locator(".issue-table")).toBeVisible();
+  await expect(page.getByLabel("Automatic grabs")).toHaveCount(0);
+  await press(page.getByRole("button", { name: "Automation", exact: true }));
+  const dialog = page.getByRole("dialog", { name: /Series automation/ });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Torrent search options" })).toBeVisible();
+  await page.getByLabel("Automatic grabs").selectOption("from_issue");
+  await page.getByLabel("Starting issue number").fill("12");
+  const saved = page.waitForRequest((request) => request.method() === "PUT" && request.url().endsWith("/api/v1/series/1"));
+  await press(page.getByRole("button", { name: "Apply", exact: true }));
+  expect((await saved).postDataJSON()).toEqual({ monitor_mode: "from_issue", monitor_from: 12 });
+  await fitsScreen(page);
+  if (page.viewportSize()!.width <= 1024) {
+    await expect(page.locator(".modal")).toHaveCSS("border-top-left-radius", "14px");
+    const bounds = await dialog.boundingBox();
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(page.viewportSize()!.height + 1);
+    expect(await page.locator(".modal-backdrop").evaluate((el) => getComputedStyle(el).alignItems)).toBe("flex-end");
+  }
+  await press(page.getByRole("button", { name: "Close dialog" }));
+  await expect(dialog).toHaveCount(0);
 });

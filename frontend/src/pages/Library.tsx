@@ -96,8 +96,6 @@ export default function Library() {
     if (query && !series.title.toLowerCase().includes(query)) return false;
     return matchesFilters(series, filters);
   }), [data, filters, query]);
-  const filtering =
-    Boolean(query) || (Object.keys(NO_FILTERS) as (keyof Filters)[]).some((k) => filters[k] !== "all");
   const visibleIds = visible.map((series) => series.id);
   const selectedVisible = visibleIds.filter((id) => selected.has(id));
   const selectAt = (index: number, shift: boolean) => {
@@ -114,14 +112,12 @@ export default function Library() {
 
   return (
     <>
-      <Toolbar title="Library">
+      <Toolbar title="Library" className="library-toolbar">
+        {data && <span className="library-count">{visible.length} series</span>}
         <button className="btn" onClick={() => { setSelecting(!selecting); setSelected(new Set()); setLastSelected(null); }}>{selecting ? "Done" : "Select"}</button>
-        <Link to="/library/import" className="btn">Import folders</Link>
         <Link to="/add" className="btn primary">
           + Add Series
         </Link>
-      </Toolbar>
-      <div className="content">
         <div className="table-actions library-filters">
           <input aria-label="Search library" placeholder="Search library…" value={search} onChange={(e) => setSearch(e.target.value)} />
           <select aria-label="Filter by monitoring" value={filters.monitored} onChange={setFilter("monitored")}>
@@ -139,12 +135,9 @@ export default function Library() {
             <option value="missing">Missing issues</option>
             <option value="complete">All downloaded</option>
           </select>
-          {filtering && data && (
-            <span style={{ fontSize: 12, color: "#999" }}>
-              {visible.length} of {data.length}
-            </span>
-          )}
         </div>
+      </Toolbar>
+      <div className="content">
         {selecting && <div className="editor-actions">
           <button className="btn sm" onClick={() => setSelected(new Set(visibleIds))}>Select all matching ({visibleIds.length})</button>
           <button className="btn sm" onClick={() => setSelected(new Set())}>Clear</button>
