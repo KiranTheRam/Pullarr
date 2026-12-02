@@ -1,0 +1,119 @@
+import { expect, test, type Page, type Locator } from "@playwright/test";
+
+async function press(control: Locator) {
+  if (test.info().project.use.hasTouch) await control.tap();
+  else await control.click();
+}
+
+async function fitsScreen(page: Page) {
+  const overflow = await page.evaluate(() => {
+    const targets = [document.documentElement, document.body, ...document.querySelectorAll<HTMLElement>(".content, .toolbar, .modal-body, .table-region")];
+    return targets.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => ({ element: el.className || el.tagName, width: el.clientWidth, scroll: el.scrollWidth }));
+  });
+  expect(overflow).toEqual([]);
+}
+
+test("all main screens fit and navigation remains reachable", async ({ page }) => {
+  for (const [route, ready] of [["/", ".poster-card"], ["/series/1", ".issue-table"], ["/wanted", ".data-table"], ["/calendar", ".calendar-issue"], ["/library/import", ".import-folder"], ["/activity", ".data-table"], ["/settings", ".settings-section"], ["/add", "form input"]]) {
+    await page.goto(route);
+    await expect(page.locator(ready).first()).toBeVisible();
+    await fitsScreen(page);
+    const nav = await page.getByRole("link", { name: "Settings", exact: true }).boundingBox();
+    expect(nav).toBeTruthy();
+    expect(nav!.x + nav!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
+    expect(nav!.y + nav!.height).toBeLessThanOrEqual(page.viewportSize()!.height + 1);
+  }
+  await page.locator("form input").fill("Injustice");
+  await press(page.getByRole("button", { name: "Search", exact: true }));
+  await expect(page.locator(".search-result")).toBeVisible();
+  await fitsScreen(page);
+  await press(page.locator(".search-result"));
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await fitsScreen(page);
+});
+
+test("series actions, issue search and management dialogs fit", async ({ page }) => {
+  await page.goto("/series/1");
+  await expect(page.locator(".issue-table")).toBeVisible();
+  if (page.viewportSize()!.width <= 1024) {
+    const cover = await page.locator("img.cover").boundingBox();
+    expect(cover!.width).toBe(110);
+    expect(await page.locator(".issue-table td").nth(1).evaluate((el) => getComputedStyle(el, "::before").display)).toBe("none");
+    expect(await page.locator(".series-info").evaluate((el) => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(cover!.y + cover!.height);
+    await press(page.getByRole("button", { name: "Series actions" }));
+    await fitsScreen(page);
+  }
+  for (const label of ["Files", "Rename", "Clean up", "Search Releases"]) {
+    const toggle = page.getByRole("button", { name: "Series actions" });
+    if (await toggle.isVisible() && await toggle.getAttribute("aria-expanded") === "false") await press(toggle);
+    await press(page.getByRole("button", { name: label, exact: true }));
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page.locator(".modal-body .spinner")).toHaveCount(0);
+    await fitsScreen(page);
+    await press(page.getByRole("button", { name: "Close dialog" }));
+  }
+  await press(page.getByRole("button", { name: "Interactive search" }));
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await fitsScreen(page);
+  await press(page.getByRole("button", { name: "Close dialog" }));
+  await press(page.getByRole("button", { name: "Edit sources" }));
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await fitsScreen(page);
+});
+
+test("activity tabs retain bulk selection and fit", async ({ page }) => {
+  await page.goto("/activity");
+  await expect(page.getByRole("checkbox", { name: "Select all downloads" })).toBeVisible();
+  await press(page.getByRole("checkbox", { name: "Select all downloads" }));
+  await expect(page.getByRole("button", { name: "Remove selected" })).toBeEnabled();
+  for (const name of ["Failed", "Jobs", "History"]) {
+    await press(page.getByRole("button", { name, exact: true }));
+    await expect(page.locator(".data-table tbody tr").first()).toBeVisible();
+    await fitsScreen(page);
+  }
+});
+
+test("installed shell gives a reconnect screen and never caches private data", async ({ page, context }) => {
+  await page.goto("/series/1");
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) await new Promise<void>((resolve) => navigator.serviceWorker.addEventListener("controllerchange", () => resolve(), { once: true }));
+  });
+  const cached = await page.evaluate(async () => {
+    const names = await caches.keys();
+    const urls = await Promise.all(names.map(async (name) => (await (await caches.open(name)).keys()).map((request) => new URL(request.url).pathname)));
+    return urls.flat();
+  });
+  expect(cached).toEqual(["/offline.html"]);
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Connect to Pullarr" })).toBeVisible();
+  await fitsScreen(page);
+  await context.setOffline(false);
+  await press(page.getByRole("button", { name: "Try again" }));
+  await expect(page.locator(".issue-table")).toBeVisible();
+});
+
+test("safe areas and a shorter viewport keep controls clear", async ({ page }) => {
+  test.skip(page.viewportSize()!.width > 1024, "Phone safe areas");
+  await page.goto("/series/1");
+  await expect(page.locator(".issue-table")).toBeVisible();
+  const styles = await page.evaluate(() => Array.from(document.styleSheets).flatMap((sheet) => Array.from(sheet.cssRules, (rule) => rule.cssText)).join("\n"));
+  await page.addStyleTag({ content: styles
+    .replace(/env\(safe-area-inset-top(?:,[^)]*)?\)/g, "47px")
+    .replace(/env\(safe-area-inset-bottom(?:,[^)]*)?\)/g, "34px")
+    .replace(/env\(safe-area-inset-(?:left|right)(?:,[^)]*)?\)/g, "44px") });
+  await fitsScreen(page);
+  expect(await page.locator(".toolbar").evaluate((el) => parseFloat(getComputedStyle(el).paddingTop))).toBeGreaterThanOrEqual(47);
+  expect(await page.locator(".sidebar").evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom))).toBe(34);
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 360 });
+  await press(page.getByRole("button", { name: "Series actions" }));
+  await press(page.getByRole("button", { name: "Files", exact: true }));
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await fitsScreen(page);
+  const dialog = await page.getByRole("dialog").boundingBox();
+  expect(dialog!.y).toBeGreaterThanOrEqual(47);
+  expect(dialog!.y + dialog!.height).toBeLessThanOrEqual(360 - 34 + 1);
+  await press(page.getByRole("button", { name: "Close dialog" }));
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});

@@ -247,10 +247,20 @@ Tests:
 ```bash
 cd backend && .venv/bin/python -m pytest
 # From frontend/: npm test
+# Browser layout/PWA checks from frontend/ (requires WebKit and Chrome):
+# npx playwright install webkit
+# npm run test:browser
 ```
 
 `npm run build` writes the production bundle to `backend/static/`, which the
 FastAPI app serves when present.
+
+Pullarr can be installed from Safari's **Add to Home Screen** or a compatible
+browser's install menu. Phone layouts use bottom navigation, wrapping controls,
+and labelled table rows. Use HTTPS for service-worker support (localhost also
+works for development). The production build provides a reconnect screen if a
+navigation fails; it caches only that screen, never library data, API responses,
+or authenticated pages. Library operations require a connection to the server.
 
 The Python 3.12 Linux image installs with `backend/constraints.txt`, using the
 existing pip toolchain to pin runtime dependencies. To refresh it, resolve the

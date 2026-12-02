@@ -1,3 +1,4 @@
+import DataTable from "../components/DataTable";
 import { Icon } from "../components/Icon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -240,7 +241,7 @@ export function InteractiveSearch({
               </button>
             </div>
           )}
-          <table className="data-table">
+          <DataTable>
             <thead>
               <tr>
                 {ddlSelectable.length > 0 && <th style={{ width: 42 }}></th>}
@@ -299,7 +300,7 @@ export function InteractiveSearch({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </DataTable>
         </>
       )}
     </Modal>
@@ -502,7 +503,7 @@ export default function SeriesDetail() {
     );
     if (!filtered.length) return <p style={{ color: "var(--text-dim)", padding: 12 }}>No issues match this filter.</p>;
     return (
-    <table className="data-table">
+    <DataTable className="issue-table">
       <thead>
         <tr>
           <th style={{ width: 36 }}></th>
@@ -578,13 +579,13 @@ export default function SeriesDetail() {
           </tr>
         ))}
       </tbody>
-    </table>
+    </DataTable>
     );
   };
 
   return (
     <>
-      <Toolbar className="series-toolbar">
+      <Toolbar className="series-toolbar" actionsLabel="Series actions">
         <button
           className="btn"
           title="Refresh metadata, source links, issues, and library state"
@@ -728,7 +729,7 @@ export default function SeriesDetail() {
         )}
         <div className={`series-header${hasTopBanners ? "" : " flush-top"}`}>
           {series.cover_url && <img className="cover" src={series.cover_url} alt="" />}
-          <div>
+          <div className="series-info">
             <h2>
               {series.title}{" "}
               {series.year && <span style={{ color: "var(--text-dim)" }}>({series.year})</span>}

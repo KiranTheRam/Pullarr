@@ -1,3 +1,4 @@
+import DataTable from "../components/DataTable";
 import { Icon } from "../components/Icon";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -33,7 +34,7 @@ export default function Wanted() {
             hint={scope === "automatic" ? "All released, monitored issues in monitored series are downloaded." : undefined}
           />
         ) : (
-          <table className="data-table">
+          <DataTable>
             <thead>
               <tr>
                 <th style={{ width: 280 }}>Series</th>
@@ -64,7 +65,7 @@ export default function Wanted() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </DataTable>
         )}
       </div>
     </>

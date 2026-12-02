@@ -1,3 +1,4 @@
+import DataTable from "./DataTable";
 import { Icon } from "./Icon";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -157,7 +158,7 @@ export function SourcesModal({
         Current links. Remove a wrong one, then search the correct source below and pick the
         right entry. After fixing links, re-sync to rebuild the issue list.
       </p>
-      <table className="data-table">
+      <DataTable>
         <tbody>
           {links.length === 0 && (
             <tr><td className="muted">No source links.</td></tr>
@@ -174,7 +175,7 @@ export function SourcesModal({
             </tr>
           ))}
         </tbody>
-      </table>
+      </DataTable>
 
       <h4 className="files-heading">Add / fix a source</h4>
       <div className="form-row">
@@ -196,7 +197,7 @@ export function SourcesModal({
       </div>
       {search.isError && <div className="error-banner">{(search.error as Error).message}</div>}
       {results && (
-        <table className="data-table">
+        <DataTable>
           <tbody>
             {results.length === 0 && <tr><td className="muted">No matches.</td></tr>}
             {results.map((c) => (
@@ -210,7 +211,7 @@ export function SourcesModal({
               </tr>
             ))}
           </tbody>
-        </table>
+        </DataTable>
       )}
 
       <div style={{ marginTop: 16, display: "flex", gap: 10, alignItems: "center" }}>
@@ -419,7 +420,7 @@ export function RenameModal({
             {outcomes.filter((o) => o.status === "renamed").length} renamed,{" "}
             {outcomes.filter((o) => o.status !== "renamed").length} skipped.
           </p>
-          <table className="data-table">
+          <DataTable>
             <tbody>
               {outcomes.map((o, i) => (
                 <tr key={i}>
@@ -431,7 +432,7 @@ export function RenameModal({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </DataTable>
           <div style={{ marginTop: 14, textAlign: "right" }}>
             <button className="btn primary" onClick={onClose}>Done</button>
           </div>
@@ -453,7 +454,7 @@ export function RenameModal({
               </>
             )}
           </p>
-          <table className="data-table rename-table">
+          <DataTable className="rename-table">
             <thead>
               <tr>
                 <th style={{ width: 28 }}>
@@ -486,7 +487,7 @@ export function RenameModal({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </DataTable>
           {apply.isError && (
             <div className="error-banner">{(apply.error as Error).message}</div>
           )}
@@ -593,7 +594,7 @@ export function FilesModal({
                 These files couldn't be matched automatically. Map one to a single issue, or use
                 Map range for a TPB / multi-issue file that collects several issues (e.g. 1–3).
               </p>
-              <table className="data-table">
+              <DataTable>
                 <tbody>
                   {unmatched.map((f) => (
                     <tr key={f.path}>
@@ -629,11 +630,11 @@ export function FilesModal({
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </DataTable>
             </>
           )}
           <h4 className="files-heading">Matched ({matched.length})</h4>
-          <table className="data-table">
+          <DataTable>
             <tbody>
               {matched.map((f) => (
                 <tr key={f.path}>
@@ -652,7 +653,7 @@ export function FilesModal({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </DataTable>
         </>
       )}
     </Modal>

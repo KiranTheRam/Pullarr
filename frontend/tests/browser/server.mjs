@@ -1,0 +1,60 @@
+// Serve the production bundle with deterministic API fixtures, including service-worker requests.
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { resolve, extname } from "node:path";
+
+const title = "Injustice: Gods Among Us — The Complete Collection";
+const path = "/comics/" + "LongUnbrokenSeriesFolderName".repeat(5);
+const issue = { id: 1, number: 36, display_number: "36", volume: null, title: "Chapter 36: " + "LongTitle".repeat(20), monitored: true, downloaded: false, file_path: "" };
+const series = { id: 1, title, year: 2013, cover_url: "/pwa-192x192.png", description: "A digital first series.", status: "finished", publisher: "DC Comics", genres: "Super-Hero", monitored: true, monitor_mode: "all", monitor_from: null, issue_count: 36, downloaded_count: 0, issues: [issue], source_links: [{ id: 1, source_name: "getcomics", external_title: title }], folder_name: path, root_folder_id: 1 };
+const download = { id: 1, series_id: 1, series_title: title, title: title.repeat(3), source_name: "getcomics", status: "downloading", kind: "direct", progress: .42, attempt_count: 1, error: "", created_at: "2026-12-02T12:00:00Z" };
+
+
+const root = resolve("../backend/static");
+const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json" };
+createServer(async (request, response) => {
+  const url = new URL(request.url, "http://127.0.0.1:4173");
+  response.setHeader("Cache-Control", "no-store");
+  if (url.pathname === "/initialize.json") {
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ apiKey: "", authMode: "external", version: "test" }));
+    return;
+  }
+  if (url.pathname.startsWith("/api/v1/")) {
+    const endpoint = url.pathname.replace("/api/v1", "");
+    let data = [];
+    if (endpoint === "/series") data = [series];
+    if (endpoint === "/series/1") data = series;
+    if (endpoint === "/series/1/folders") data = [{ id: null, path, resolved: path, primary: true, exists: false }];
+    if (endpoint === "/library/folder-preview") data = { folder_name: path, path, exists: false, matched: false };
+    if (endpoint === "/rootfolders") data = [{ id: 1, path }];
+    if (endpoint === "/wanted") data = [{ ...issue, issue_id: 1, series_id: 1, series_title: title, series_monitored: true, issue_monitored: true }];
+    if (endpoint === "/queue" || endpoint === "/queue/failed") data = [download];
+    if (endpoint === "/history") data = [{ id: 1, series_id: 1, series_title: title, event: "grabbed", detail: path, source_name: "getcomics", created_at: download.created_at }];
+    if (endpoint === "/jobs") data = [{ id: 1, series_id: 1, series_title: title, kind: "refresh", phase: "metadata", status: "running", progress: .3, detail: path }];
+    if (endpoint === "/calendar") data = [{ series_id: 1, series_title: title, issue_id: 1, issue_number: "36", issue_title: issue.title, released_at: new Date().toISOString(), downloaded: false }];
+    if (endpoint === "/settings") data = { source_priority: "getcomics", metron_enabled: "false", torznab_indexers: JSON.stringify([{ id: "test", name: "Prowlarr", url: path, api_key: "", categories: "7030", enabled: true, search_type: "search" }]) };
+    if (endpoint === "/sources") data = ["getcomics"];
+    if (endpoint === "/search/metadata") data = [{ ...series, provider: "comicvine", provider_id: "1", genres: ["Super-Hero"], in_library: false }];
+    if (endpoint === "/search/releases") data = { releases: [{ kind: "ddl", source_name: "getcomics", title: title.repeat(3), url: "https://example.com/release", size_text: "100 MB", external_id: "test" }], warnings: [] };
+    if (endpoint === "/series/1/files") data = [{ path, name: path, covered_count: 0, matched_issue_id: null, issue_number: null, volume_number: null }];
+    if (endpoint === "/series/1/rename") data = [{ issue_ids: [1], current_path: path, current_name: path, new_path: path, new_name: path + "-new.cbz", conflict: false }];
+    if (endpoint === "/series/1/cleanup") data = { groups: [{ label: title, files: [{ path, name: path, size: 1000, referenced: true, keep: true }] }], orphans: [] };
+    if (endpoint === "/library/import/folders") data = [{ path, folder_name: path, file_count: 12, query: title }];
+    if (endpoint === "/fs") data = { path, parent: "/", entries: [{ name: path, path }] };
+
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify(data));
+    return;
+  }
+  const file = resolve(root, "." + decodeURIComponent(url.pathname));
+  if (!file.startsWith(root + "/") && file !== root) { response.writeHead(404).end(); return; }
+  try {
+    const contents = await readFile(file);
+    response.setHeader("Content-Type", mime[extname(file)] || "application/octet-stream");
+    response.end(contents);
+  } catch {
+    response.setHeader("Content-Type", "text/html");
+    response.end(await readFile(resolve(root, "index.html")));
+  }
+}).listen(4173, "127.0.0.1");
