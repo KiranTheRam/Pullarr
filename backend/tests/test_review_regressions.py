@@ -1,4 +1,5 @@
 import asyncio
+import io
 import subprocess
 import struct
 import zipfile
@@ -8,18 +9,19 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pullarr.api import queue, search
-from pullarr.download.archive import ImportValidationError, validate_archive
+from pullarr.download.archive import ArchiveBudget, ImportValidationError, validate_archive
 from pullarr.jobs import tasks
 from pullarr.jobs.service import recover_interrupted_downloads
 from pullarr.library.importer import import_payload
 from pullarr.library.naming import DEFAULT_TEMPLATE
-from pullarr.models import Base, Download, DownloadKind, DownloadStatus, HistoryEvent, Issue, Series, SeriesSourceLink
+from pullarr.models import Base, Download, DownloadKind, DownloadStatus, HistoryEvent, Issue, RootFolder, Series, SeriesSourceLink
 from pullarr.sources.base import SourceRelease
 
 
@@ -248,18 +250,120 @@ def test_valid_7z_pages_are_decoded_without_extraction(tmp_path):
     assert not page.exists()
 
 
-def test_valid_stored_rar_pages_are_decoded_without_extraction(tmp_path):
-    # Synthetic RAR4 stored page, with header and file CRCs; no external fixture.
+def stored_rar(members):
+    # Synthetic RAR4 entries, with header and file CRCs; no external fixture.
     def block(kind, flags, body):
         header = struct.pack("<BHH", kind, flags, 7 + len(body)) + body
         return struct.pack("<H", zlib.crc32(header) & 0xFFFF) + header
-    name, content = b"001.png", b"synthetic page fixture"
-    file_header = struct.pack(
-        "<IIBIIBBHI", len(content), len(content), 3, zlib.crc32(content),
-        0, 20, 0x30, len(name), 0o100644,
-    ) + name
+
+    archive = b"Rar!\x1a\x07\x00" + block(0x73, 0, b"\0" * 6)
+    for name, content in members:
+        name = name.encode()
+        header = struct.pack(
+            "<IIBIIBBHI", len(content), len(content), 3, zlib.crc32(content),
+            0, 20, 0x30, len(name), 0o100644,
+        ) + name
+        archive += block(0x74, 0x8000, header) + content
+    return archive + block(0x7B, 0, b"")
+
+
+def comic_zip(name="001.png", content=b"synthetic page fixture"):
+    with io.BytesIO() as buffer:
+        with zipfile.ZipFile(buffer, "w") as comic:
+            comic.writestr(name, content)
+        return buffer.getvalue()
+
+
+def test_valid_stored_rar_pages_are_decoded_without_extraction(tmp_path):
     path = tmp_path / "comic.cbr"
-    path.write_bytes(b"Rar!\x1a\x07\x00" + block(0x73, 0, b"\0" * 6)
-                     + block(0x74, 0x8000, file_header) + content + block(0x7B, 0, b""))
+    path.write_bytes(stored_rar([("001.png", b"synthetic page fixture")]))
     validate_archive(path)
+    validate_archive(path, allow_pack=True)
     assert not (tmp_path / "001.png").exists()
+
+
+async def test_rar_bundle_download_marks_each_issue_downloaded(session, tmp_path, monkeypatch):
+    pack = stored_rar([
+        ("Year One/Series #1.cbr", stored_rar([("001.png", b"page one")])),
+        ("Year One/Series #2.cbz", comic_zip()),
+        ("info.txt", b"ignored sidecar"),
+    ])
+    library = tmp_path / "library"
+    library.mkdir()
+    issues = [Issue(number=n, display_number=str(n)) for n in (1, 2)]
+    series = Series(title="Series", folder_name="Series", issues=issues,
+                    root_folder=RootFolder(path=str(library)))
+    session.add(series)
+    await session.flush()
+    row = Download(series_id=series.id, issue_id=issues[0].id, kind=DownloadKind.DIRECT,
+                   status=DownloadStatus.QUEUED, source_name="fixture", payload="year-one")
+    session.add(row)
+    await session.commit()
+    staging = tmp_path / "staging"
+    monkeypatch.setattr(tasks.registry, "apply_settings", AsyncMock(return_value={
+        "source_fixture_enabled": "true", "naming_template": DEFAULT_TEMPLATE,
+        "ddl_directory": str(staging),
+    }))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, content=pack),
+    )) as client:
+        source = SimpleNamespace(client=client, resolve_downloads=AsyncMock(
+            return_value=[["https://example.test/year-one.rar"]],
+        ))
+        monkeypatch.setitem(tasks.registry.DDL_SOURCES, "fixture", source)
+        await tasks._run_direct_download(session, row)
+
+    assert row.status == DownloadStatus.DONE, row.error
+    for issue, filename in zip(issues, ("Series #001.cbr", "Series #002.cbz"), strict=True):
+        await session.refresh(issue)
+        assert issue.downloaded
+        assert issue.file_download_id == row.id
+        assert issue.file_path == str(library / "Series" / filename)
+        assert Path(issue.file_path).is_file()
+    assert list(staging.iterdir()) == []
+
+
+def test_multiple_packs_and_mixed_nesting_import_together(tmp_path):
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    inner_rar = stored_rar([("Series #1.cbz", comic_zip())])
+    (payload / "part1.zip").write_bytes(comic_zip("inner.rar", inner_rar))
+    (payload / "part2.rar").write_bytes(stored_rar([
+        ("inner.zip", comic_zip("Series #2.cbz", comic_zip())),
+    ]))
+    for path in payload.iterdir():
+        validate_archive(path, allow_pack=True)
+    library = tmp_path / "library"
+    library.mkdir()
+    series = Series(id=1, title="Series", folder_name="Series")
+    issues = [Issue(id=n, number=n, display_number=str(n), downloaded=False) for n in (1, 2)]
+    imported = import_payload(payload, series, issues, library, DEFAULT_TEMPLATE)
+    assert [item.issue.id for item in imported] == [1, 2]
+
+
+@pytest.mark.parametrize(("name", "content", "error"), [
+    pytest.param("Series #2.cbz", b"corrupt comic", "not ZIP, RAR, or 7z", id="corrupt-comic"),
+    pytest.param("../Series #2.cbz", comic_zip(), "unsafe member path", id="unsafe-path"),
+])
+def test_invalid_rar_bundle_never_partially_imports(tmp_path, name, content, error):
+    path = tmp_path / "bundle.rar"
+    path.write_bytes(stored_rar([("Series #1.cbz", comic_zip()), (name, content)]))
+    with pytest.raises(ImportValidationError, match=error):
+        validate_archive(path, allow_pack=True)
+    library = tmp_path / "library"
+    library.mkdir()
+    series = Series(id=1, title="Series", folder_name="Series")
+    issues = [Issue(id=n, number=n, display_number=str(n), downloaded=False) for n in (1, 2)]
+    with pytest.raises(ImportValidationError, match=error):
+        import_payload(path, series, issues, library, DEFAULT_TEMPLATE, move=True)
+    assert path.is_file()
+    assert not list(library.rglob("*.cbz"))
+
+
+def test_rar_pack_and_its_comics_share_the_expanded_size_budget(tmp_path):
+    comic = comic_zip(content=b"page" * 10)
+    path = tmp_path / "bundle.rar"
+    path.write_bytes(stored_rar([("Series #1.cbz", comic), ("Series #2.cbz", comic)]))
+    budget = ArchiveBudget(limit=2 * len(comic) + 79)
+    with pytest.raises(ImportValidationError, match="expanded size"):
+        validate_archive(path, allow_pack=True, _budget=budget)

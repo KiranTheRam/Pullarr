@@ -211,8 +211,9 @@ ZIP directories are checked before loading them (16 MiB and 20,000 entries),
 with a 2 GiB limit per ZIP member and a 10 GiB cumulative expanded-data limit.
 Containers are limited to 12 GiB on disk, leaving space for compression overhead.
 An individual container must also stay below 100 times its compressed size,
-with a 512 MiB allowance for small, highly compressible comics. Nested transport
-packs allow 1,000 comic archives per level and at most two nesting levels;
+with a 512 MiB allowance for small, highly compressible comics. Pullarr unpacks
+ZIP and RAR bundles that contain individual comic archives before matching
+issues. These packs allow 1,000 comic archives per level and at most two nesting levels;
 all levels share the expanded-data, entry-count and 120-second decoding budget.
 Loose-image imports use the same page-count and expanded-data limits. Unsafe ZIP
 paths, links, special files, encryption and unsupported codecs are rejected.

@@ -11,15 +11,16 @@ import hashlib
 import shutil
 import tempfile
 import zipfile
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from collections.abc import Callable
 from pathlib import Path
 
 from ..download.archive import (ARCHIVE_EXTS, IMAGE_EXTS, ArchiveBudget, ImportValidationError,
                                 MAX_ARCHIVE_ENTRIES, MAX_CONTAINER_BYTES, MAX_EXPANDED_BYTES,
-                                MAX_MEMBER_BYTES, MAX_PACK_ARCHIVES,
-                                check_container_size, checked_zip_infos, copy_zip_member, expansion_limit,
-                                open_zip, validate_archive, zip_member_blocks)
+                                MAX_MEMBER_BYTES, MAX_PACK_ARCHIVES, MAX_PACK_DEPTH,
+                                check_container_size, checked_zip_infos, copy_zip_member, expand_rar_pack,
+                                expansion_limit, is_rar, open_zip, validate_archive, zip_member_blocks)
 from ..download.cbz import build_comicinfo, upsert_comicinfo
 from ..models import Issue, Series
 from ..util import additional_editions, issue_has_editions, natural_key, normalize_title, strip_issue_suffix
@@ -129,6 +130,37 @@ def _extract_nested_archives(
     log.info("Expanded %d nested comic archives from %s", len(members), pack.name)
 
 
+def _expand_media_files(
+    media_files: list[MediaFile], staging: ExitStack, budget: ArchiveBudget, depth: int = 0,
+) -> list[MediaFile]:
+    expanded = []
+    for media in media_files:
+        if media.is_dir:
+            expanded.append(media)
+            continue
+        children = []
+        if is_rar(media.path):
+            with ExitStack() as candidate:
+                directory = Path(candidate.enter_context(tempfile.TemporaryDirectory(prefix="pullarr-pack-")))
+                children = expand_rar_pack(media.path, directory, budget)
+                if children:
+                    staging.enter_context(candidate.pop_all())
+        elif members := _nested_archive_members(media.path):
+            directory = Path(staging.enter_context(tempfile.TemporaryDirectory(prefix="pullarr-pack-")))
+            _extract_nested_archives(media.path, members, directory, budget)
+            children = sorted(directory.iterdir())
+        if children:
+            if depth >= MAX_PACK_DEPTH:
+                raise ImportValidationError("invalid archive pack: nesting is too deep")
+            nested = find_media_files(directory, files=children, file_extensions=ARCHIVE_EXTS)
+            expanded.extend(_expand_media_files(nested, staging, budget, depth + 1))
+        else:
+            if depth:
+                validate_archive(media.path, _budget=budget)
+            expanded.append(media)
+    return expanded
+
+
 def _media_matches_series(media: MediaFile, series: Series) -> bool:
     titles = {
         normalize_title(title)
@@ -204,10 +236,8 @@ def import_payload(
     template: str,
     force_issue: Issue | None = None,
     move: bool = False,
-    _pack_depth: int = 0,
     check_library: Callable[[], None] | None = None,
     files: list[Path] | None = None,
-    _archive_budget: ArchiveBudget | None = None,
 ) -> list[ImportedFile]:
     """Copies (or, with move=True, moves) payload files into the library,
     named by convention. Returns an ImportedFile per placed file, each with the
@@ -218,7 +248,17 @@ def import_payload(
     name (the release was grabbed for a specific issue), import it as that
     issue anyway. files restricts a torrent import to its explicitly listed
     payload; loose-image directories are packed from those files only."""
-    archive_budget = _archive_budget or ArchiveBudget()
+    with ExitStack() as staging:
+        return _import_payload(content_path, series, issues, library_root, template, force_issue,
+                               move, check_library, files, staging)
+
+
+def _import_payload(
+    content_path: Path, series: Series, issues: list[Issue], library_root: Path, template: str,
+    force_issue: Issue | None, move: bool, check_library: Callable[[], None] | None,
+    files: list[Path] | None, staging: ExitStack,
+) -> list[ImportedFile]:
+    archive_budget = ArchiveBudget()
     library_root = Path(library_root)
     if check_library is None:
         expect_content = recorded_files_expect_content(library_root, (issue.file_path for issue in issues if issue.downloaded))
@@ -252,26 +292,9 @@ def import_payload(
             check_library()
             child.mkdir(exist_ok=True)
     imported: list[ImportedFile] = []
-    media_files = find_media_files(content_path, files=files, file_extensions=ARCHIVE_EXTS)
-
-    # GetComics collection downloads are often an outer ZIP containing one
-    # CBR/CBZ per issue. Expand that transport container before matching; it
-    # is not itself a CBZ and therefore should never be forced onto issue #1.
-    if len(media_files) == 1:
-        outer = media_files[0]
-        members = _nested_archive_members(outer.path)
-        if members:
-            if _pack_depth >= 2:
-                raise ImportValidationError("invalid archive pack: nesting is too deep")
-            temp_parent = content_path if content_path.is_dir() else content_path.parent
-            with tempfile.TemporaryDirectory(prefix=".pullarr-pack-", dir=temp_parent) as tmp:
-                expanded = Path(tmp)
-                _extract_nested_archives(outer.path, members, expanded, archive_budget)
-                return import_payload(
-                    expanded, series, issues, library_root, template,
-                    force_issue=force_issue, move=move, _pack_depth=_pack_depth + 1,
-                    check_library=check_library, _archive_budget=archive_budget,
-                )
+    originals = find_media_files(content_path, files=files, file_extensions=ARCHIVE_EXTS)
+    original_paths = {media.path for media in originals}
+    media_files = _expand_media_files(originals, staging, archive_budget)
 
     result = match_files(media_files, issues, series)
 
@@ -308,7 +331,9 @@ def import_payload(
             else:
                 shutil.copy2(media.path, tmp)
             check_library()
-            validate_archive(tmp, _budget=archive_budget)
+            # Private pack members were all validated before planning any writes.
+            if media.path in original_paths:
+                validate_archive(tmp, _budget=archive_budget)
             status = "imported"
             if dest.exists():
                 if _content_hash(tmp) == _content_hash(dest):
