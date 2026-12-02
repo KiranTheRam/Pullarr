@@ -6,6 +6,15 @@ import App from "./App";
 import { initClient } from "./api/client";
 import "./index.css";
 
+// A navigation-only offline fallback; live API and authenticated HTML are never cached.
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch((error) => {
+      console.warn("Pullarr offline support is unavailable", error);
+    });
+  });
+}
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: { refetchOnWindowFocus: false, retry: 1 },

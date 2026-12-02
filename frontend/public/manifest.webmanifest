@@ -1,6 +1,8 @@
 {
   "name": "Pullarr",
   "short_name": "Pullarr",
+  "id": "/",
+  "lang": "en",
   "description": "Western-comics library automation",
   "start_url": "/",
   "scope": "/",

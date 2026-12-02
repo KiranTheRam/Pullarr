@@ -1,3 +1,4 @@
+import DataTable from "../components/DataTable";
 import { Icon } from "../components/Icon";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -95,7 +96,7 @@ function Queue() {
           {removeSelected.isPending ? "Removing..." : "Remove selected"}
         </button>
       </div>
-      <table className="data-table">
+      <DataTable>
         <thead>
           <tr>
             <th style={{ width: 34 }}>
@@ -164,7 +165,7 @@ function Queue() {
             </tr>
           ))}
         </tbody>
-      </table>
+      </DataTable>
     </>
   );
 }
@@ -187,7 +188,7 @@ function History() {
     {isLoading ? <Spinner /> : isError ? <QueryError error={error} retry={() => refetch()} /> : !items.length ? <>
       <EmptyState icon={<Icon name="history" size={44} />} title={eventFilter ? "No events match this filter" : offset ? "No more history" : "No history yet"} />
       {eventFilter && <button className="btn" onClick={() => { setEventFilter(""); setOffset(0); }}>Clear filter</button>}
-    </> : <table className="data-table">
+    </> : <DataTable>
       <thead><tr><th>Event</th><th>Series</th><th>Detail</th><th>Source</th><th>Date</th></tr></thead>
       <tbody>{items.map((ev) => <tr key={ev.id}>
         <td><span className={`pill ${statusPill[ev.event] ?? "gray"}`}>{ev.event}</span></td>
@@ -195,7 +196,7 @@ function History() {
         <td style={{ color: "var(--text-dim)", overflowWrap: "anywhere" }}>{ev.detail}</td>
         <td>{ev.source_name}</td><td>{new Date(ev.created_at).toLocaleString()}</td>
       </tr>)}</tbody>
-    </table>}
+    </DataTable>}
     <PageControls offset={offset} next={(data?.length ?? 0) > PAGE_SIZE} pending={isFetching} setOffset={setOffset} />
   </>;
 }
@@ -223,7 +224,7 @@ function FailedDownloads() {
   if (isError) return <QueryError error={error} retry={() => refetch()} />;
   if (!data?.length) return <><EmptyState icon={<Icon name="check" size={44} />} title={offset ? "No more failed downloads" : "No failed downloads"} /><PageControls offset={offset} next={false} pending={false} setOffset={setOffset} /></>;
   return (
-    <>{(retry.isError || block.isError) && <div className="error-banner">{String((retry.error || block.error) as Error)}</div>}<table className="data-table">
+    <>{(retry.isError || block.isError) && <div className="error-banner">{String((retry.error || block.error) as Error)}</div>}<DataTable>
       <thead><tr><th>Release</th><th>Failure</th><th>Attempts</th><th>Date</th><th></th></tr></thead>
       <tbody>{data.slice(0, PAGE_SIZE).map((item) => (
         <tr key={item.id}>
@@ -237,7 +238,7 @@ function FailedDownloads() {
           </td>
         </tr>
       ))}</tbody>
-    </table><PageControls offset={offset} next={data.length > PAGE_SIZE} pending={retry.isPending || block.isPending} setOffset={setOffset} /></>
+    </DataTable><PageControls offset={offset} next={data.length > PAGE_SIZE} pending={retry.isPending || block.isPending} setOffset={setOffset} /></>
   );
 }
 
@@ -251,7 +252,7 @@ function Jobs() {
   if (isError) return <QueryError error={error} retry={() => refetch()} />;
   if (!data?.length) return <EmptyState icon={<Icon name="settings" size={44} />} title="No background jobs yet" />;
   return (
-    <table className="data-table">
+    <DataTable>
       <thead><tr><th>Job</th><th>Series</th><th>Status</th><th>Phase</th><th>Progress</th><th>Detail</th></tr></thead>
       <tbody>{data.map((job) => (
         <tr key={job.id}>
@@ -261,7 +262,7 @@ function Jobs() {
           <td style={{ color: job.error ? "var(--danger)" : "var(--text-dim)" }}>{job.error || job.detail || "—"}</td>
         </tr>
       ))}</tbody>
-    </table>
+    </DataTable>
   );
 }
 
