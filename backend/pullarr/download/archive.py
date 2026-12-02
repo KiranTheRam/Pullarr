@@ -1,5 +1,6 @@
 """Bound untrusted archive directories, decompression and nested comic packs."""
 
+import json
 import os
 import selectors
 import shutil
@@ -18,6 +19,7 @@ from typing import BinaryIO
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"}
 ARCHIVE_EXTS = {".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z"}
+RAR_MAGIC = b"Rar!\x1a\x07"
 # Enough for large collected editions and 1,000-issue transport packs, while
 # bounding directory allocation and work even for tiny highly compressed input.
 MAX_EXPANDED_BYTES = 10 * 1024**3
@@ -26,6 +28,7 @@ MAX_MEMBER_BYTES = 2 * 1024**3
 MAX_ARCHIVE_ENTRIES = 20_000
 MAX_DIRECTORY_BYTES = 16 * 1024**2
 MAX_PACK_ARCHIVES = 1000
+MAX_PACK_DEPTH = 2
 ARCHIVE_TIMEOUT = 120
 COPY_CHUNK = 1024 * 1024
 ZIP_METHODS = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA}
@@ -120,13 +123,16 @@ def checked_zip_infos(archive: zipfile.ZipFile, path: Path, *, skip_metadata: bo
     return entries
 
 
-def _decoder_blocks(action: str, path: Path, argument: str, budget: ArchiveBudget, limit: int) -> Iterator[bytes]:
+def _decoder_blocks(
+    action: str, path: Path, argument: str, budget: ArchiveBudget, limit: int, *arguments: str,
+) -> Iterator[bytes]:
     """Stream a codec in a memory/CPU-limited subprocess, with bounded output.
 
     select+os.read applies the deadline even if a malicious codec emits nothing.
     The process is killed and reaped on every early exit, including reader errors.
     """
-    command = [sys.executable, str(Path(__file__).with_name("_archive_worker.py")), action, str(path.resolve()), argument]
+    command = [sys.executable, str(Path(__file__).with_name("_archive_worker.py")),
+               action, str(path.resolve()), argument, *arguments]
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     received = 0
     try:
@@ -189,6 +195,41 @@ def copy_zip_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, path: Path,
         output.write(block)
 
 
+def is_rar(path: Path) -> bool:
+    with path.open("rb") as stream:
+        return stream.read(len(RAR_MAGIC)) == RAR_MAGIC
+
+
+def expand_rar_pack(path: Path, destination: Path, budget: ArchiveBudget) -> list[Path]:
+    """Return unpacked comics, or an empty list for an ordinary page RAR."""
+    check_container_size(path)
+    budget.check()
+    limits = json.dumps([
+        min(expansion_limit(path), budget.limit - budget.expanded),
+        MAX_ARCHIVE_ENTRIES - budget.entries, MAX_MEMBER_BYTES, MAX_PACK_ARCHIVES, MAX_DIRECTORY_BYTES,
+    ])
+    result = json.loads(b"".join(_decoder_blocks(
+        "rar-pack", path, str(destination), budget, MAX_DIRECTORY_BYTES, limits,
+    )))
+    if isinstance(result, str):
+        raise ImportValidationError(result)
+    expanded, entries, members = result
+    if members is None:
+        # Page archives are decoded and counted by the ordinary validator.
+        return []
+    budget.check(expanded, entries)
+    if not members:
+        raise ImportValidationError(f"invalid archive: {path.name} contains no images or comic archives")
+    paths = []
+    for index, basename in members:
+        directory = destination / f"member-{index}"
+        directory.mkdir()
+        target = directory / basename
+        (destination / str(index)).rename(target)
+        paths.append(target)
+    return paths
+
+
 def validate_archive(path: Path, *, allow_pack: bool = False, _depth: int = 0, _budget: ArchiveBudget | None = None) -> None:
     path = Path(path)
     if not path.is_file() or path.stat().st_size == 0:
@@ -196,7 +237,11 @@ def validate_archive(path: Path, *, allow_pack: bool = False, _depth: int = 0, _
     check_container_size(path)
     budget = _budget or ArchiveBudget()
     try:
-        if zipfile.is_zipfile(path):
+        with path.open("rb") as stream:
+            magic = stream.read(8)
+        # ZIP's end-directory probe can see through a stored RAR member.
+        is_rar_archive = magic.startswith(RAR_MAGIC)
+        if not is_rar_archive and zipfile.is_zipfile(path):
             with open_zip(path) as archive:
                 entries = checked_zip_infos(archive, path)
                 budget.check(entries=len(entries))
@@ -204,7 +249,7 @@ def validate_archive(path: Path, *, allow_pack: bool = False, _depth: int = 0, _
                 members = [entry for entry in entries if not entry.is_dir() and Path(entry.filename).suffix.lower() in ARCHIVE_EXTS]
                 if not images and (not allow_pack or not members):
                     raise ImportValidationError(f"invalid archive: {path.name} contains no images")
-                if not images and (_depth >= 2 or len(members) > MAX_PACK_ARCHIVES):
+                if not images and (_depth >= MAX_PACK_DEPTH or len(members) > MAX_PACK_ARCHIVES):
                     raise ImportValidationError("invalid archive pack: too many archives or nesting levels")
                 with tempfile.TemporaryDirectory(prefix="pullarr-validate-") as temp:
                     for index, entry in enumerate(entries):
@@ -221,10 +266,17 @@ def validate_archive(path: Path, *, allow_pack: bool = False, _depth: int = 0, _
                                 pass
             return
 
-        with path.open("rb") as stream:
-            magic = stream.read(8)
-        if not magic.startswith((b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c")):
+        if not is_rar_archive and not magic.startswith(b"7z\xbc\xaf\x27\x1c"):
             raise ImportValidationError(f"invalid archive: {path.name} is not ZIP, RAR, or 7z")
+        if allow_pack and is_rar_archive:
+            with tempfile.TemporaryDirectory(prefix="pullarr-validate-") as temp:
+                members = expand_rar_pack(path, Path(temp), budget)
+                if members:
+                    if _depth >= MAX_PACK_DEPTH:
+                        raise ImportValidationError("invalid archive pack: nesting is too deep")
+                    for member in members:
+                        validate_archive(member, allow_pack=True, _depth=_depth + 1, _budget=budget)
+                    return
         decoder = shutil.which("bsdtar")
         if not decoder:
             raise ImportValidationError("archive validation unavailable: install libarchive-tools (bsdtar)")
