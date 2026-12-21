@@ -10,12 +10,14 @@ from ..download.clients import CLIENT_NAMES, client_enabled, create_client, sele
 from ..download.coordination import queue_mutation
 from ..download.torrent import UnsupportedTorrentVersion, magnet_btih_hex, normalize_btih
 from ..jobs.tasks import (
+    DirectAlreadyQueued,
     cancel_downloads,
     download_is_active,
     download_is_importing,
     enqueue_direct,
     enqueue_torrent,
     submit_torrent,
+    undelivered_issues,
 )
 from ..models import Download, DownloadKind, DownloadStatus, HistoryEvent, Issue, Series
 from ..schemas import GrabIn, HistoryOut, QueueItemOut, QueueRemoveIn, QueueRemoveOut
@@ -140,6 +142,9 @@ async def resolve_download(download_id: int, session: AsyncSession = Depends(get
     if dl.status != DownloadStatus.NEEDS_ATTENTION:
         raise HTTPException(409, "Only downloads needing attention can be resolved")
     dl.status = DownloadStatus.DONE
+    # Whatever is still missing after the repair is not in this payload.
+    if dl.series_id and (series := await _series_for_grab(session, dl.series_id)):
+        dl.undelivered = undelivered_issues(dl, list(series.issues))
     dl.error = ""
     dl.error_code = ""
     dl.next_retry_at = None
@@ -157,7 +162,11 @@ async def _remove_downloads(session: AsyncSession, ids: list[int]) -> int:
     errors: list[str] = []
     unavailable = False
     async with queue_mutation(ids):
-        downloads = (await session.scalars(select(Download).where(Download.id.in_(ids)))).all()
+        # A stale selection may have completed while the user was deciding.
+        # Never turn a finished import or an existing failure into a cancellation.
+        downloads = (await session.scalars(select(Download).where(
+            Download.id.in_(ids), Download.status.in_(VISIBLE_QUEUE),
+        ).execution_options(populate_existing=True))).all()
         if any(download_is_importing(dl.id) for dl in downloads):
             raise HTTPException(409, "An import is writing library files. Wait for it to finish before removing it.")
         transfers: dict[str, list[tuple[Download, str]]] = {}
@@ -252,10 +261,15 @@ async def grab(body: GrabIn, session: AsyncSession = Depends(get_session)):
             raise HTTPException(422, "issue_id or series_id required for a DDL grab")
         if series is None:
             raise HTTPException(404, "Series not found")
-        dl = await enqueue_direct(
-            session, series, issue, body.source_name, body.external_id,
-            body.title or "",
-        )
+        if body.series_id is not None and body.series_id != series.id:
+            raise HTTPException(422, "Issue must belong to the selected series")
+        try:
+            dl = await enqueue_direct(
+                session, series, issue, body.source_name, body.external_id,
+                body.title or "",
+            )
+        except DirectAlreadyQueued as exc:
+            raise HTTPException(409, str(exc)) from exc
     elif body.magnet:
         client_name = selected_client(values)
         if client_name is None:

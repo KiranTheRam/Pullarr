@@ -79,6 +79,33 @@ test("activity tabs retain bulk selection and fit", async ({ page }) => {
   }
 });
 
+test("scheduled jobs link to monitoring controls and back", async ({ page }) => {
+  await page.goto("/activity?tab=jobs");
+  await expect(page.getByText("1 checked, 1 failed")).toBeVisible();
+  await expect(page.getByText("Paused", { exact: true })).toBeVisible();
+  await fitsScreen(page);
+  await press(page.getByRole("link", { name: "Automation settings" }));
+  const monitor = page.getByRole("switch", { name: "Automatic monitoring" });
+  await expect(monitor).toBeInViewport();
+  await press(monitor);
+  await expect(monitor).toHaveAttribute("aria-checked", "false");
+  await press(page.getByRole("link", { name: "View scheduled tasks" }));
+  await expect(page.getByText("Series monitor", { exact: true })).toBeVisible();
+});
+
+test("monitor preview and pass history fit the screen", async ({ page }) => {
+  await page.goto("/activity?tab=jobs");
+  const preview = page.getByRole("region", { name: "Monitor preview" });
+  await expect(preview.getByText("#36, #37")).toBeVisible();
+  await expect(preview.getByText(/refresh metadata first/)).toBeVisible();
+  await press(preview.getByText(/Why some issues were not matched/));
+  await expect(preview.getByText(/none covered the 3 missing/)).toBeVisible();
+  const history = page.getByRole("region", { name: "Monitor history" });
+  await press(history.getByRole("button", { name: /Show details/ }));
+  await expect(history.getByText(/Library unavailable/)).toBeVisible();
+  await fitsScreen(page);
+});
+
 test("installed shell gives a reconnect screen and never caches private data", async ({ page, context }) => {
   await page.goto("/series/1");
   await page.evaluate(async () => {

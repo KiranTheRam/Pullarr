@@ -91,6 +91,7 @@ async def _migrate_sqlite(conn) -> None:
         "monitor_mode": "VARCHAR NOT NULL DEFAULT 'all'",
         "monitor_from": "FLOAT",
         "last_monitored_at": "DATETIME",
+        "search_offset": "INTEGER NOT NULL DEFAULT 0",
     })
     await _ensure_columns(conn, "issues", {
         "metron_id": "INTEGER",
@@ -126,6 +127,7 @@ async def _migrate_sqlite(conn) -> None:
         "transient_error": "BOOLEAN NOT NULL DEFAULT 0",
         "next_retry_at": "DATETIME",
         "blocked": "BOOLEAN NOT NULL DEFAULT 0",
+        "undelivered": "JSON NOT NULL DEFAULT '[]'",
     })
     if await _table_exists(conn, "series"):
         await conn.exec_driver_sql(

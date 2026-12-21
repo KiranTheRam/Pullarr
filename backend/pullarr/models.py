@@ -4,6 +4,7 @@ import enum
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     Enum,
@@ -99,6 +100,7 @@ class Series(Base):
     monitored: Mapped[bool] = mapped_column(Boolean, default=True)
     monitor_mode: Mapped[str] = mapped_column(String, default="all")
     monitor_from: Mapped[float | None] = mapped_column(Float, nullable=True)
+    search_offset: Mapped[int] = mapped_column(Integer, default=0)
     last_monitored_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     root_folder_id: Mapped[int | None] = mapped_column(ForeignKey("root_folders.id"), nullable=True)
     folder_name: Mapped[str] = mapped_column(String, default="")
@@ -244,6 +246,8 @@ class Download(Base):
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
     next_retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     blocked: Mapped[bool] = mapped_column(Boolean, default=False)
+    # issue ids the title promised but the imported files did not contain
+    undelivered: Mapped[list[int]] = mapped_column(JSON, default=list, server_default="[]")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utcnow, onupdate=utcnow
@@ -287,6 +291,28 @@ class ApiKey(Base):
     key: Mapped[str] = mapped_column(String, unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class MonitorRun(Base):
+    """One monitor pass, or a preview of the next one."""
+
+    __tablename__ = "monitor_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    preview: Mapped[bool] = mapped_column(Boolean, default=False)
+    # running / done / warning / failed / cancelled / interrupted
+    status: Mapped[str] = mapped_column(String, default="running")
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    checked: Mapped[int] = mapped_column(Integer, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+    queued: Mapped[int] = mapped_column(Integer, default=0)  # previews: would be queued
+    warnings: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(Text, default="")
+    # series with something to report; see tasks.MonitorResult.items
+    items: Mapped[list[dict]] = mapped_column(JSON, default=list)
 
 
 class JobKind(str, enum.Enum):

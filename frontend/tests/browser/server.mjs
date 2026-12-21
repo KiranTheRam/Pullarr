@@ -36,7 +36,17 @@ createServer(async (request, response) => {
     if (endpoint === "/wanted") data = [{ ...issue, issue_id: 1, series_id: 1, series_title: title, series_monitored: true, issue_monitored: true }];
     if (endpoint === "/queue" || endpoint === "/queue/failed") data = [download];
     if (endpoint === "/history") data = [{ id: 1, series_id: 1, series_title: title, event: "grabbed", detail: path, source_name: "getcomics", created_at: download.created_at }];
-    if (endpoint === "/jobs") data = [{ id: 1, series_id: 1, series_title: title, kind: "refresh", phase: "metadata", status: "running", progress: .3, detail: path }];
+    if (endpoint === "/system/schedule") data = [
+      { id: "monitor", interval_seconds: 3600, next_run_at: download.created_at, outcome: "warning", finished_at: download.created_at, detail: "1 checked, 1 failed" },
+      { id: "torrent_sync", interval_seconds: 20, next_run_at: null },
+    ];
+    const run = { id: 2, preview: false, status: "warning", started_at: download.created_at, finished_at: download.created_at, total: 2, checked: 1, skipped: 0, queued: 1, warnings: 0, failed: 1, note: "" };
+    const items = [{ series_id: 1, title, grabs: [{ title: title.repeat(3), source: "getcomics", kind: "direct", issues: ["36", "37"] }], problems: ["Library unavailable"], notes: ["getcomics: 14 releases found, none covered the 3 missing issues"] }];
+    const preview = { ...run, id: 3, preview: true, note: "1 series will refresh metadata first, so the real pass may find newly listed issues." };
+    if (endpoint === "/system/monitor/runs") data = url.searchParams.get("preview") === "true" ? [preview] : [run, { ...run, id: 1, status: "done", queued: 0, failed: 0 }];
+    if (endpoint === "/system/monitor/runs/2") data = { ...run, items: items.map((item) => ({ ...item, notes: [] })) };
+    if (endpoint === "/system/monitor/runs/3") data = { ...preview, items };
+    if (endpoint === "/jobs") data = [{ id: 1, series_id: 1, series_title: title, created_at: download.created_at, kind: "refresh", phase: "metadata", status: "running", progress: .3, detail: path }];
     if (endpoint === "/calendar") data = [{ series_id: 1, series_title: title, issue_id: 1, issue_number: "36", issue_title: issue.title, released_at: new Date().toISOString(), downloaded: false }];
     if (endpoint === "/settings") data = { source_priority: "getcomics", metron_enabled: "false", torznab_indexers: JSON.stringify([{ id: "test", name: "Prowlarr", url: path, api_key: "", categories: "7030", enabled: true, search_type: "search" }]) };
     if (endpoint === "/sources") data = ["getcomics"];

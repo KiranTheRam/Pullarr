@@ -141,6 +141,7 @@ export const statusPill: Record<string, string> = {
   downloading: "blue",
   importing: "orange",
   running: "blue",
+  warning: "orange",
   done: "green",
   failed: "red",
   needs_attention: "orange",

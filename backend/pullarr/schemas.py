@@ -206,6 +206,7 @@ class ReleaseOut(BaseModel):
     magnet: str = ""  # magnet URI or HTTP(S) torrent-file URL
     size_text: str = ""
     year: int | None = None
+    year_span: tuple[int, int] | None = None
     posted_at: datetime | None = None
     size_bytes: int = 0
     seeders: int = 0
@@ -346,6 +347,41 @@ class JobOut(BaseModel):
     finished_at: datetime | None
     updated_at: datetime
     series_title: str = ""
+
+
+class MonitorGrabOut(BaseModel):
+    title: str
+    source: str
+    kind: str
+    issues: list[str]
+
+
+class MonitorItemOut(BaseModel):
+    series_id: int
+    title: str
+    grabs: list[MonitorGrabOut] = []
+    problems: list[str] = []
+    notes: list[str] = []
+
+
+class MonitorRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    preview: bool
+    status: str
+    started_at: datetime
+    finished_at: datetime | None
+    total: int
+    checked: int
+    skipped: int
+    queued: int
+    warnings: int
+    failed: int
+    note: str
+
+
+class MonitorRunDetailOut(MonitorRunOut):
+    items: list[MonitorItemOut]
 
 
 class SystemStatus(BaseModel):

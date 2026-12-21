@@ -32,6 +32,7 @@ class SourceRelease:
     year: int | None = None
     size_text: str = ""  # human-readable ("125 MB")
     posted_at: datetime | None = None
+    year_span: tuple[int, int] | None = None
 
 
 @dataclass

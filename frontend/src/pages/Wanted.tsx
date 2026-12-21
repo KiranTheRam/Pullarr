@@ -1,3 +1,4 @@
+import { PageControls, PAGE_SIZE } from "../components/PageControls";
 import DataTable from "../components/DataTable";
 import { Icon } from "../components/Icon";
 import { useState } from "react";
@@ -9,18 +10,20 @@ import { issueLabel, EmptyState, QueryError, Spinner, Toolbar } from "../compone
 
 export default function Wanted() {
   const [scope, setScope] = useState<"automatic" | "missing" | "future">("automatic");
-  const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ["wanted", scope],
-    queryFn: () => api.get<WantedItem[]>(`/wanted?scope=${scope}`),
+  const [offset, setOffset] = useState(0);
+  const choose = (next: typeof scope) => { setScope(next); setOffset(0); };
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
+    queryKey: ["wanted", scope, offset],
+    queryFn: () => api.get<WantedItem[]>(`/wanted?scope=${scope}&limit=${PAGE_SIZE + 1}&offset=${offset}`),
     refetchInterval: 15000,
   });
 
   return (
     <>
       <Toolbar title="Wanted">
-        <button className={`btn${scope === "automatic" ? " primary" : ""}`} onClick={() => setScope("automatic")}>Automatic</button>
-        <button className={`btn${scope === "missing" ? " primary" : ""}`} onClick={() => setScope("missing")}>All missing</button>
-        <button className={`btn${scope === "future" ? " primary" : ""}`} onClick={() => setScope("future")}>Upcoming</button>
+        <button className={`btn${scope === "automatic" ? " primary" : ""}`} onClick={() => choose("automatic")}>Automatic</button>
+        <button className={`btn${scope === "missing" ? " primary" : ""}`} onClick={() => choose("missing")}>All missing</button>
+        <button className={`btn${scope === "future" ? " primary" : ""}`} onClick={() => choose("future")}>Upcoming</button>
       </Toolbar>
       <div className="content">
         {isLoading ? (
@@ -30,8 +33,8 @@ export default function Wanted() {
         ) : !data || data.length === 0 ? (
           <EmptyState
             icon={<Icon name="check" size={44} />}
-            title={scope === "automatic" ? "Nothing queued for automation" : scope === "future" ? "No upcoming monitored issues" : "No missing issues"}
-            hint={scope === "automatic" ? "All released, monitored issues in monitored series are downloaded." : undefined}
+            title={offset ? "No more issues" : scope === "automatic" ? "No missing monitored issues" : scope === "future" ? "No upcoming monitored issues" : "No missing issues"}
+            hint={!offset && scope === "automatic" ? "All released, monitored issues in monitored series are downloaded." : undefined}
           />
         ) : (
           <DataTable className="card-table wanted-table">
@@ -44,7 +47,7 @@ export default function Wanted() {
               </tr>
             </thead>
             <tbody>
-              {data.map((w) => (
+              {data.slice(0, PAGE_SIZE).map((w) => (
                 <tr key={w.issue_id}>
                   <td className="cell-series">
                     <Link to={`/series/${w.series_id}`} style={{ color: "var(--info)" }}>
@@ -67,6 +70,8 @@ export default function Wanted() {
             </tbody>
           </DataTable>
         )}
+        {(offset > 0 || (data?.length ?? 0) > PAGE_SIZE) &&
+          <PageControls offset={offset} next={(data?.length ?? 0) > PAGE_SIZE} pending={isFetching} setOffset={setOffset} />}
       </div>
     </>
   );

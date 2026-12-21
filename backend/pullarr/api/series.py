@@ -7,7 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from ..db import get_session
 from ..jobs.tasks import refresh_series_full
-from ..jobs.service import create_job
+from ..jobs.service import create_job, series_busy
 from ..library.naming import series_folder
 from ..metadata.comicvine import ComicVineError, provider as comicvine
 from ..monitoring import apply_mode, issue_wanted
@@ -214,6 +214,8 @@ async def delete_series(series_id: int, session: AsyncSession = Depends(get_sess
     series = await session.get(Series, series_id)
     if series is None:
         raise HTTPException(404, "Series not found")
+    if await series_busy(session, series_id):
+        raise HTTPException(409, "Downloads or a series job are in progress. Check Activity before removing this series.")
     await remove_series_record(series, session)
 
 

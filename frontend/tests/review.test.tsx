@@ -326,3 +326,70 @@ test("quarantine defaults to two days and allows disabling expiry", async () => 
     quarantine_retention_days: "0",
   })));
 });
+
+test("Wanted pages through missing issues and resets when switching scope", async () => {
+  const { default: Wanted } = await import("../src/pages/Wanted");
+  const issue = { series_id: 1, series_title: "Secret Wars", series_monitored: true, issue_monitored: true };
+  vi.mocked(api.get).mockImplementation(async (path) => {
+    if (path.includes("scope=future")) return [];
+    if (path.includes("offset=50")) return [{ ...issue, number: 51, issue_id: 51, title: "Later issue" }];
+    return Array.from({ length: 51 }, (_, index) => ({ ...issue, number: index + 1, issue_id: index + 1 }));
+  });
+  mount(<Wanted />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Next" }));
+  await screen.findByText("Later issue");
+  await user.click(screen.getByRole("button", { name: "Upcoming" }));
+  await screen.findByText("No upcoming monitored issues");
+  expect(api.get).toHaveBeenLastCalledWith("/wanted?scope=future&limit=51&offset=0");
+});
+
+test("partial batch failures leave only the remaining releases selected", async () => {
+  const { InteractiveSearch } = await import("../src/pages/SeriesDetail");
+  const releases = [1, 2].map((n) => ({ kind: "ddl", source_name: "getcomics", title: "Saga #" + n, external_id: "post" + n }));
+  vi.mocked(api.get).mockResolvedValue({ releases, warnings: [] });
+  vi.mocked(api.post).mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("Source unavailable"));
+  const close = vi.fn();
+  mount(<InteractiveSearch seriesId={1} title="Saga" onClose={close} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Select all" }));
+  await user.click(screen.getByRole("button", { name: "Grab selected" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Queued 1 of 2. Saga #2");
+  expect((screen.getByLabelText("Select Saga #1") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByLabelText("Select Saga #2") as HTMLInputElement).checked).toBe(true);
+  expect(close).not.toHaveBeenCalled();
+});
+
+test("removing active torrents warns about client data for individual and bulk actions", async () => {
+  vi.mocked(api.get).mockResolvedValue([{ ...download, kind: "torrent" }]);
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  const user = userEvent.setup();
+  mount(<Activity />);
+  await user.click(await screen.findByRole("button", { name: "Remove Test release" }));
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await user.click(screen.getByRole("button", { name: "Remove selected" }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("delete the downloaded data"));
+  expect(api.del).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("monitor preview starts, reports a conflict and can be stopped", async () => {
+  const run = { id: 4, preview: true, status: "running", started_at: event.created_at, finished_at: null, total: 9, checked: 3, skipped: 1, queued: 2, warnings: 0, failed: 0, note: "" };
+  let previews: unknown[] = [];
+  vi.mocked(api.get).mockImplementation(async (path: string) =>
+    path.includes("runs?preview=true") ? previews : path.endsWith("/runs/4") ? { ...run, items: [] } : []);
+  vi.mocked(api.post).mockRejectedValueOnce(new Error("A monitor pass or preview is already running."));
+  mount(<Activity />, "/activity?tab=jobs");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Preview next pass" }));
+  expect((await screen.findByText("A monitor pass or preview is already running.")).getAttribute("role")).toBe("alert");
+
+  vi.mocked(api.post).mockImplementation(async () => { previews = [run]; return run; });
+  await user.click(screen.getByRole("button", { name: "Preview next pass" }));
+  await screen.findByText(/4 of 9 series, 2 downloads so far/);
+  await user.click(screen.getByRole("button", { name: "Stop preview" }));
+  await screen.findByRole("button", { name: /Stopping after this series/ });
+  expect(vi.mocked(api.post).mock.calls.at(-1)?.[0]).toBe("/system/monitor/runs/4/cancel");
+});

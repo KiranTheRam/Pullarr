@@ -251,7 +251,15 @@ async def test_missing_torrent_stays_queued_without_import(env):
     client.missing = True
     await tasks.sync_torrents("qbittorrent")
     async with maker() as session:
-        assert (await session.get(Download, dl_id)).status == DownloadStatus.DOWNLOADING
+        dl = await session.get(Download, dl_id)
+        assert dl.status == DownloadStatus.DOWNLOADING
+        assert dl.error_code == "missing_torrent" and "qBittorrent" in dl.error
+    client.missing = False
+    client.progress = 0.5
+    await tasks.sync_torrents("qbittorrent")
+    async with maker() as session:
+        dl = await session.get(Download, dl_id)
+        assert dl.progress == 0.5 and not dl.error_code and not dl.error
     assert imports == []
 
 

@@ -24,6 +24,10 @@ logging.basicConfig(
 # and Kavita all take their API key as a query parameter.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+# The direct queue alone emits 17,280 routine start/finish lines per day.
+# Keep scheduler warnings and errors, and retain individual ticks in debug mode.
+if config.log_level.upper() != "DEBUG":
+    logging.getLogger("apscheduler.executors.default").setLevel(logging.WARNING)
 log = logging.getLogger("pullarr")
 
 

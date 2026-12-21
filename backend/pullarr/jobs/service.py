@@ -2,10 +2,35 @@
 
 from __future__ import annotations
 
+import asyncio
+from weakref import WeakValueDictionary
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Download, DownloadKind, DownloadStatus, HistoryEvent, Job, JobKind, JobStatus, utcnow
+
+
+# One process owns the scheduler. Serialize metadata, adoption and search for
+# the same series before opening a session, so a waiter sees fresh queue state.
+_series_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+
+
+def series_lock(series_id: int) -> asyncio.Lock:
+    return _series_locks.setdefault(series_id, asyncio.Lock())
+
+
+async def series_busy(session: AsyncSession, series_id: int) -> bool:
+    active_download = (await session.execute(select(Download.id).where(
+        Download.series_id == series_id,
+        Download.status.in_([DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING,
+                            DownloadStatus.IMPORTING]),
+    ).limit(1))).scalar_one_or_none()
+    active_job = (await session.execute(select(Job.id).where(
+        Job.series_id == series_id,
+        Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+    ).limit(1))).scalar_one_or_none()
+    return series_lock(series_id).locked() or active_download is not None or active_job is not None
 
 
 async def create_job(

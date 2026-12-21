@@ -140,6 +140,7 @@ async def search_releases(
                 url=r.url,
                 size_text=r.size_text,
                 year=r.year,
+                year_span=r.year_span,
                 posted_at=r.posted_at,
             ))
 

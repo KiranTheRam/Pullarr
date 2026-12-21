@@ -1,16 +1,23 @@
+import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from .. import __version__
 from ..db import get_session
-from ..models import Issue, Download, DownloadStatus, Job, JobStatus, RootFolder, Series
-from ..schemas import JobOut, RootFolderIn, RootFolderOut, SystemStatus, WantedItemOut
-from ..util import is_released
+from ..jobs.monitor_runs import active as active_monitor_runs, start_run
+from ..models import Issue, Download, DownloadStatus, Job, JobStatus, MonitorRun, RootFolder, Series, utcnow
+from ..schemas import (
+    JobOut, MonitorRunDetailOut, MonitorRunOut, RootFolderIn, RootFolderOut, SystemStatus, WantedItemOut,
+)
 
 router = APIRouter(tags=["system"])
+
+_preview_start = asyncio.Lock()
+_previews: set[asyncio.Task] = set()  # the loop alone keeps only weak references
 
 
 @router.get("/system/status", response_model=SystemStatus)
@@ -37,6 +44,52 @@ async def system_status(session: AsyncSession = Depends(get_session)):
         downloaded_count=int(downloaded),
         queue_count=queue_count,
     )
+
+
+@router.get("/system/schedule")
+async def schedule():
+    from ..jobs.scheduler import schedule_status
+
+    return schedule_status()
+
+
+@router.get("/system/monitor/runs", response_model=list[MonitorRunOut])
+async def monitor_runs(preview: bool = False, limit: int = 20, session: AsyncSession = Depends(get_session)):
+    return (await session.scalars(
+        select(MonitorRun).options(defer(MonitorRun.items)).where(MonitorRun.preview.is_(preview))
+        .order_by(MonitorRun.id.desc()).limit(min(max(limit, 1), 100))
+    )).all()
+
+
+@router.get("/system/monitor/runs/{run_id}", response_model=MonitorRunDetailOut)
+async def monitor_run(run_id: int, session: AsyncSession = Depends(get_session)):
+    run = await session.get(MonitorRun, run_id)
+    if run is None:
+        raise HTTPException(404, "This monitor pass is no longer in the history")
+    return run
+
+
+@router.post("/system/monitor/preview", response_model=MonitorRunOut, status_code=202)
+async def start_monitor_preview(session: AsyncSession = Depends(get_session)):
+    """Work out what the next monitor pass would download, without queueing it."""
+    from ..jobs import tasks
+
+    async with _preview_start:
+        if active_monitor_runs:
+            raise HTTPException(409, "A monitor pass or preview is already running. Wait for it to finish.")
+        run_id = await start_run(session, preview=True)
+    task = asyncio.get_running_loop().create_task(tasks.preview_monitor(run_id))
+    _previews.add(task)
+    task.add_done_callback(_previews.discard)
+    return await session.get(MonitorRun, run_id)
+
+
+@router.post("/system/monitor/runs/{run_id}/cancel", status_code=204)
+async def cancel_monitor_preview(run_id: int, session: AsyncSession = Depends(get_session)):
+    run = await session.get(MonitorRun, run_id)
+    if run is None or not run.preview or run_id not in active_monitor_runs:
+        raise HTTPException(409, "This preview is not running")
+    active_monitor_runs[run_id].set()
 
 
 @router.get("/jobs", response_model=list[JobOut])
@@ -69,6 +122,7 @@ async def list_jobs(
 async def wanted(
     limit: int = 100,
     scope: str = "automatic",
+    offset: int = 0,
     session: AsyncSession = Depends(get_session),
 ):
     if scope not in {"automatic", "missing", "future"}:
@@ -77,21 +131,21 @@ async def wanted(
         select(Issue, Series.title, Series.cover_url, Series.monitored)
         .join(Series, Issue.series_id == Series.id)
         .where(Issue.downloaded == False)  # noqa: E712
-        .order_by(Series.title, Issue.number)
+        .order_by(Series.title, Series.id, Issue.number, Issue.id)
     )
     if scope in {"automatic", "future"}:
         query = query.where(
             Issue.monitored == True,  # noqa: E712
             Series.monitored == True,  # noqa: E712
         )
-    result = await session.execute(query)
+    now = utcnow()
+    if scope == "future":
+        query = query.where(Issue.released_at > now)
+    else:
+        query = query.where(Issue.released_at.is_(None) | (Issue.released_at <= now))
+    result = await session.execute(query.offset(max(0, offset)).limit(max(1, limit)))
     items: list[WantedItemOut] = []
     for ch, title, cover, series_monitored in result.all():
-        released = is_released(ch.released_at)
-        if scope == "future" and released:
-            continue
-        if scope != "future" and not released:
-            continue
         items.append(WantedItemOut(
             issue_id=ch.id,
             series_id=ch.series_id,
@@ -105,8 +159,6 @@ async def wanted(
             series_monitored=series_monitored,
             issue_monitored=ch.monitored,
         ))
-        if len(items) >= limit:
-            break
     return items
 
 
