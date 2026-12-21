@@ -1,6 +1,7 @@
 """Regression tests for the scheduler and the work it dispatches."""
 
 import asyncio
+import zipfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -169,6 +170,17 @@ async def test_cursor_migration_is_repeatable(sessions):
         assert await session.scalar(select(Series.search_offset)) == 0
 
 
+async def test_existing_downloads_gain_an_empty_undelivered_list(sessions):
+    async with sessions() as session:
+        session.add(Download(kind=DownloadKind.DIRECT, status=DownloadStatus.DONE, payload="pack"))
+        await session.commit()
+        conn = await session.connection()
+        await conn.exec_driver_sql("ALTER TABLE downloads DROP COLUMN undelivered")
+        await _migrate_sqlite(conn)
+        await _migrate_sqlite(conn)
+        assert await session.scalar(select(Download.undelivered)) == []
+
+
 async def test_unmatched_payload_is_not_downloaded_again(sessions, tmp_path, monkeypatch):
     release = SourceRelease("test", "pack", "Saga #1", issue_number=1)
     source = SimpleNamespace(name="test", list_releases=AsyncMock(return_value=[release]),
@@ -308,3 +320,119 @@ async def test_stale_removal_preserves_terminal_status(sessions, status):
         assert await queue._remove_downloads(session, [dl.id]) == 0
         await session.refresh(dl)
         assert dl.status == status and dl.error == "original"
+
+
+async def test_reissued_provider_id_keeps_the_owned_issue(sessions, monkeypatch):
+    # ComicVine merges and recreates records. The replacement ID must not
+    # produce a second, missing copy of an issue that is already in the library.
+    released = datetime(2015, 5, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(tasks.comicvine, "list_issues", AsyncMock(return_value=[
+        IssueMetadata("99", 1, "1", "First", released_at=released),
+        IssueMetadata("12", 1.001, "1", "Other", released_at=released),
+    ]))
+    async with sessions() as session:
+        series = Series(title="Secret Wars", comicvine_id=50, issues=[
+            Issue(number=1, display_number="1", comicvine_id=10, downloaded=True, file_path="/lib/1.cbz"),
+            Issue(number=1.001, display_number="1", comicvine_id=12),
+        ])
+        session.add(series)
+        await session.commit()
+        for _ in range(2):
+            assert await tasks.update_issues(session, series) == 0
+        assert [(i.comicvine_id, i.downloaded, i.title) for i in series.issues] == [
+            (99, True, "First"), (12, False, "Other"),
+        ]
+
+
+def _pack(path, *numbers):
+    path.mkdir()
+    for n in numbers:
+        with zipfile.ZipFile(path / f"Saga {n:03d}.cbz", "w") as archive:
+            archive.writestr("001.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16 + bytes([n]))
+    return path
+
+
+@pytest.fixture
+async def saga_pack(sessions, tmp_path, monkeypatch):
+    """A post advertising #1-3 whose archive only holds #1 and #2."""
+    (tmp_path / "lib").mkdir()
+    release = SourceRelease("test", "pack", "Saga #1-3", issue_number=1, issue_end=3)
+    source = SimpleNamespace(name="test", list_releases=AsyncMock(return_value=[release]),
+                             search_releases=AsyncMock(return_value=[]))
+    values = {**settings_service.DEFAULTS, "source_test_enabled": "true"}
+    monkeypatch.setattr(tasks.registry, "apply_settings", AsyncMock(return_value=values))
+    monkeypatch.setattr(tasks.registry, "enabled_ddl_sources", lambda _: [source])
+    monkeypatch.setitem(tasks.registry.DDL_SOURCES, "test", source)
+    monkeypatch.setattr(tasks, "download_release",
+                        AsyncMock(side_effect=lambda *a, **k: _pack(tmp_path / "staging", 1, 2)))
+    async with sessions() as session:
+        session.add(Series(title="Saga", root_folder=RootFolder(path=str(tmp_path / "lib")),
+                           metadata_refreshed_at=utcnow(), issues=[Issue(number=n) for n in (1, 2, 3)],
+                           source_links=[SeriesSourceLink(source_name="test", external_id="Saga")]))
+        await session.commit()
+    return source
+
+
+async def test_short_pack_is_not_downloaded_every_pass(sessions, saga_pack):
+    async def grab(notes=None):
+        async with sessions() as session:
+            series = await tasks._load_series(session, 1)
+            return await tasks.grab_missing_issues(session, series, settings_service.DEFAULTS, notes=notes)
+
+    assert await grab() == 1
+    await tasks.process_direct_queue()
+    async with sessions() as session:
+        assert (await session.scalar(select(Download))).status == DownloadStatus.DONE
+        assert [i.downloaded for i in (await tasks._load_series(session, 1)).issues] == [True, True, False]
+    notes = []
+    assert await grab(notes) == 0
+    assert any("already downloaded" in n for n in notes)
+
+    # A different post can still fill the gap.
+    saga_pack.list_releases.return_value.append(SourceRelease("test", "single", "Saga #3", issue_number=3))
+    assert await grab() == 1
+
+
+async def test_delivered_issue_can_be_downloaded_again_after_deletion(sessions, saga_pack):
+    async with sessions() as session:
+        await tasks.grab_missing_issues(session, await tasks._load_series(session, 1), settings_service.DEFAULTS)
+    await tasks.process_direct_queue()
+    async with sessions() as session:
+        series = await tasks._load_series(session, 1)
+        series.issues[1].downloaded = False
+        await session.commit()
+        assert await tasks.grab_missing_issues(session, series, settings_service.DEFAULTS) == 1
+
+
+async def test_resolved_download_is_not_fetched_again(sessions, saga_pack):
+    async with sessions() as session:
+        session.add(Download(series_id=1, issue_id=1, kind=DownloadKind.DIRECT, title="Saga #1-3",
+                             status=DownloadStatus.NEEDS_ATTENTION, source_name="test", payload="pack"))
+        await session.commit()
+        await queue.resolve_download(1, session)
+        series = await tasks._load_series(session, 1)
+        assert await tasks.grab_missing_issues(session, series, settings_service.DEFAULTS) == 0
+
+
+async def test_torrent_that_lacked_the_issue_is_not_submitted_again(sessions, tmp_path, monkeypatch):
+    from pullarr.sources.base import TorrentRelease
+
+    async with sessions() as session:
+        series = Series(title="Saga", root_folder=RootFolder(path=str(tmp_path)), issues=[Issue(number=1)])
+        session.add(series)
+        await session.commit()
+        series = await tasks._load_series(session, series.id)
+        session.add(Download(series_id=series.id, issue_id=series.issues[0].id, kind=DownloadKind.TORRENT,
+                             status=DownloadStatus.DONE, source_name="test", payload="old",
+                             undelivered=[series.issues[0].id]))
+        await session.commit()
+        found = [TorrentRelease("test", "Saga 1", "old", seeders=10)]
+        indexer = SimpleNamespace(name="test", search=AsyncMock(return_value=found))
+        monkeypatch.setattr(tasks.registry, "enabled_torrent_indexers", lambda _: [indexer])
+        enqueue = AsyncMock()
+        monkeypatch.setattr(tasks, "enqueue_torrent", enqueue)
+        values = {"qbittorrent_enabled": "true"}
+        assert await tasks.grab_missing_issues(session, series, values) == 0
+        found.append(TorrentRelease("test", "Saga 1", "new", seeders=1))
+        assert await tasks.grab_missing_issues(session, series, values) == 1
+        assert enqueue.await_args.args[2] == "new"

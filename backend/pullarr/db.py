@@ -127,6 +127,7 @@ async def _migrate_sqlite(conn) -> None:
         "transient_error": "BOOLEAN NOT NULL DEFAULT 0",
         "next_retry_at": "DATETIME",
         "blocked": "BOOLEAN NOT NULL DEFAULT 0",
+        "undelivered": "JSON NOT NULL DEFAULT '[]'",
     })
     if await _table_exists(conn, "series"):
         await conn.exec_driver_sql(

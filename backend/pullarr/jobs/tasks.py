@@ -3,6 +3,7 @@ source linking, grabbing, DDL download processing, qBittorrent sync, and the
 monitor loop."""
 
 import asyncio
+from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 import logging
@@ -184,9 +185,12 @@ async def update_issues(session: AsyncSession, series: Series) -> int:
         return 0
     issue_meta = await comicvine.list_issues(str(series.comicvine_id))
     by_comicvine = {i.comicvine_id: i for i in series.issues if i.comicvine_id is not None}
+    # Rows whose ID ComicVine no longer lists were merged or recreated there.
+    # They sort last so they win the label over a current record sharing it.
+    live_ids = {int(im.provider_id) for im in issue_meta if im.provider_id}
     by_display = {
         (i.display_number or f"{i.number:g}"): i
-        for i in series.issues
+        for i in sorted(series.issues, key=lambda i: i.comicvine_id not in live_ids)
         if i.display_number or i.comicvine_id is None
     }
     by_number: dict[float, list[Issue]] = {}
@@ -201,14 +205,14 @@ async def update_issues(session: AsyncSession, series: Series) -> int:
             candidate = by_display.get(display_number)
             # Repeated display labels are legal. Never transfer a different
             # provider record's ownership or monitoring flags to this ID.
-            if candidate is not None and (comicvine_id is None or candidate.comicvine_id is None):
+            if candidate is not None and (comicvine_id is None or candidate.comicvine_id not in live_ids):
                 issue = candidate
         if issue is None:
             # Last-resort compatibility for old rows without provider/display
             # identity. Only use the numeric key when it is unambiguous.
             candidates = by_number.get(im.number, [])
             if (len(candidates) == 1 and not candidates[0].display_number
-                    and candidates[0].comicvine_id is None):
+                    and candidates[0].comicvine_id not in live_ids):
                 issue = candidates[0]
         if issue is None:
             issue = Issue(
@@ -234,7 +238,7 @@ async def update_issues(session: AsyncSession, series: Series) -> int:
                 issue.title = im.title
             if im.released_at is not None:
                 issue.released_at = im.released_at
-            if issue.comicvine_id is None and comicvine_id is not None:
+            if issue.comicvine_id != comicvine_id and comicvine_id is not None:
                 issue.comicvine_id = comicvine_id
                 by_comicvine[comicvine_id] = issue
     resolve_initial_future(series, series.issues)
@@ -989,6 +993,7 @@ async def _run_direct_attempt(
             await run_in_threadpool(shutil.rmtree, payload_dir, ignore_errors=True)
 
     covered_count = await _mark_imported(session, series, imported, dl)
+    dl.undelivered = undelivered_issues(dl, list(series.issues), imported)
     needs_attention, detail = _import_result(imported, dl.title, covered_count)
     dl.status = DownloadStatus.NEEDS_ATTENTION if needs_attention else DownloadStatus.DONE
     dl.progress = 1.0
@@ -1019,6 +1024,16 @@ def _import_result(imported: list[ImportedFile], title: str, covered_count: int)
         labels = [issue.display_number or f"{issue.number:g}" for item in kept for issue in item.covered]
         detail += ". Kept existing library files for " + ", ".join(f"#{label}" for label in labels)
     return needs_attention, detail
+
+
+def undelivered_issues(
+    download: Download, issues: list[Issue], imported: Sequence[ImportedFile] = (),
+) -> list[int]:
+    """Issues this release advertised that its files did not provide."""
+    advertised = _download_covered_issue_ids(download, issues) or set()
+    delivered = {issue.id for item in imported for issue in item.covered}
+    owned = {issue.id for issue in issues if issue.downloaded}
+    return sorted(advertised - delivered - owned)
 
 
 async def _mark_imported(session: AsyncSession, series: Series, imported: list, download: Download | None = None) -> int:
@@ -1257,6 +1272,7 @@ async def _import_torrent(
         await session.commit()
         return
     covered_count = await _mark_imported(session, series, imported, dl)
+    dl.undelivered = undelivered_issues(dl, list(series.issues), imported)
     needs_attention, detail = _import_result(imported, dl.title, covered_count)
     dl.status = DownloadStatus.NEEDS_ATTENTION if needs_attention else DownloadStatus.DONE
     dl.error = ""
@@ -1405,6 +1421,15 @@ async def grab_missing_issues(
         and (info_hash := normalize_btih(dl.torrent_hash) or magnet_btih_hex(dl.payload))
     }
 
+    # A finished release can lack issues its title promised. Fetching it again
+    # cannot fill those gaps, though it can restore an issue it did provide.
+    exhausted: dict[tuple[str, str], set[int]] = {}
+    for dl in (await session.scalars(select(Download).where(
+        Download.series_id == series.id, Download.status == DownloadStatus.DONE,
+    ))).all():
+        if dl.undelivered and dl.payload:
+            exhausted.setdefault((dl.source_name, dl.payload), set()).update(dl.undelivered)
+
     links = {sl.source_name: sl for sl in series.source_links}
     wanted_titles = {nt for t in _titles_of(series) if (nt := normalize_title(t))}
     if straggler_cap and len(wanted) > straggler_cap:
@@ -1441,7 +1466,7 @@ async def grab_missing_issues(
         seen = {r.external_id for r in releases}
         missing_before = len(remaining)
         source_queued = await _grab_matches(session, series, src.name, releases,
-                                            remaining, wanted_titles, failed_releases)
+                                            remaining, wanted_titles, failed_releases, exhausted)
         queued += source_queued
 
         # targeted per-issue searches for stragglers (older issues that fell
@@ -1463,7 +1488,7 @@ async def grab_missing_issues(
                 continue
             seen.update(r.external_id for r in results)
             found = await _grab_matches(session, series, src.name, results,
-                                        remaining, wanted_titles, failed_releases)
+                                        remaining, wanted_titles, failed_releases, exhausted)
             source_queued += found
             queued += found
         if not source_queued:
@@ -1471,6 +1496,11 @@ async def grab_missing_issues(
             if skipped:
                 note(f"{src.name}: {skipped} of {len(seen)} releases blocked, recently failed or awaiting "
                      "manual matching. Check Activity → Failed and Queue.")
+                continue
+            spent = sum(bool(exhausted.get((src.name, payload), set()) & remaining.keys()) for payload in seen)
+            if spent:
+                note(f"{src.name}: {spent} of {len(seen)} releases already downloaded without the missing "
+                     "issues. Use Interactive search on an issue to fetch one again.")
                 continue
             noun = "release" if len(seen) == 1 else "releases"
             note(f"{src.name}: {len(seen)} {noun} found, none covered the "
@@ -1494,7 +1524,10 @@ async def grab_missing_issues(
                     try:
                         torrents = await search_variants(
                             indexer, queries,
-                            accept=lambda r: _torrent_matches(r, queries, series, issue, failed_releases),
+                            accept=lambda r: (
+                                issue.id not in exhausted.get((r.source_name, r.magnet), ())
+                                and _torrent_matches(r, queries, series, issue, failed_releases)
+                            ),
                         )
                     except Exception as exc:
                         _source_failed(indexer.name, exc)
@@ -1632,6 +1665,7 @@ async def _grab_matches(
     remaining: dict[int, Issue],
     wanted_titles: set[str],
     failed_releases: set[tuple[str, str]] | None = None,
+    exhausted: dict[tuple[str, str], set[int]] | None = None,
 ) -> int:
     """Enqueue every release that matches a still-wanted issue. A multi-issue
     bundle ("#1-3") is grabbed once and covers all wanted issues in its span.
@@ -1646,7 +1680,9 @@ async def _grab_matches(
             continue
         # issues this release would satisfy: a single number, a whole span,
         # or a variant point issue matched by display number
-        covered = {key: i for key, i in remaining.items() if release_covers_issue(r, i, series)}
+        spent = (exhausted or {}).get((source_name, r.external_id), ())
+        covered = {key: i for key, i in remaining.items()
+                   if key not in spent and release_covers_issue(r, i, series)}
         if covered:
             rank = max(_year_rank(r, i) for i in covered.values())
             candidates.append((rank, r, covered))

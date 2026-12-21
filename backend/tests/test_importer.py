@@ -273,6 +273,17 @@ class TestImportPayload:
         result, = run_import(src, series, issues, tmp_path / "lib", force_issue=issues[0])
         assert result.status == "unmatched" and not result.covered
 
+    def test_force_issue_settles_a_repeated_issue_number(self, tmp_path, series, issues):
+        # ComicVine can list two #1s. A file tagged "1" agrees with the
+        # requested one, so the number is not evidence against it.
+        twin = Issue(id=9, series_id=1, number=1.001, display_number="1", title="")
+        src = tmp_path / "Absolute Batman 001.cbz"
+        make_cbz(src)
+        with zipfile.ZipFile(src, "a") as zf:
+            zf.writestr("ComicInfo.xml", "<ComicInfo><Series>Absolute Batman</Series><Number>1</Number></ComicInfo>")
+        result, = run_import(src, series, [*issues, twin], tmp_path / "lib", force_issue=twin)
+        assert result.issue is twin and result.status == "imported"
+
     def test_force_issue_ignored_when_name_matches(self, tmp_path, series, issues):
         payload = tmp_path / "payload"
         payload.mkdir()

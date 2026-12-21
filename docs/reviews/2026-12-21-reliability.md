@@ -10,8 +10,9 @@ This review follows the code paths and exercises them with isolated databases, f
 | --- | --- | --- |
 | Source linking | Searching Secret Wars could link Secret Wars Journal if the spin-off came first. The fallback accepted the first 12 characters. | Removed prefix guessing. Link by normalized title or alias, otherwise keep the requested title as the search term. Existing user links stay intact. |
 | Dates and editions | A 2013–2015 pack could pass as a 2006 run. A newer undated card could beat an exact-year release. | Read full publication spans from titles and Year fields. Use the same title rules in GetComics and the worker. Rank eligible direct releases by year evidence within each result set. Keep the one-year tolerance for cover dates. |
-| Issue identity | Repeated labels could overwrite a different ComicVine record. An untracked #1A or #999 could be filed as the requested regular issue. | Preserve distinct provider IDs. Normalize padded variant labels and decline forced numbering when the file supplies conflicting evidence. Truly unnumbered files can still use the requested issue. |
+| Issue identity | Repeated labels could overwrite a different ComicVine record, and a merged or recreated record has a new ID for an issue already owned. An untracked #1A or #999 could be filed as the requested regular issue. | Preserve distinct provider IDs and move a retired ID's row to its replacement. Normalize padded variant labels and decline forced numbering when the file supplies conflicting evidence. Unnumbered files can still use the requested issue, as can a file whose number agrees when several tracked issues share it. |
 | Searches | The first five gaps could monopolize targeted lookups indefinitely. An irrelevant Torznab result could hide a good result under the next template. | Persist a rotating starting position. Skip redundant lookups when an earlier result supplied a pack. Try the next template after unusable hits. Check publication years on automatic torrent matches. |
+| Repeat downloads | A pack that lacked an issue its title promised finished as imported, then was fetched again on every monitor pass. Resolving an unmatched download had the same effect. | Record the advertised issues each finished release did not provide and skip that release for them. Other releases stay eligible. An issue the release did provide can still be restored after its file is deleted. Interactive search can fetch any release again. |
 | Queue | Repeated requests could grab an active direct release twice. An unmatched import could be downloaded again on every pass. | Reject duplicate active grabs for the same series, source and payload. Suppress releases awaiting manual mapping while keeping alternatives eligible. A partial batch retains the unsubmitted selection. |
 | Scans and jobs | A failed scan could lead to grabs. One exception could stop later series. Library scans could stay running after an unexpected error. | Stop grabs after a scan failure, isolate each series, and record partial failures. Serialize scheduled and requested background work for a series. Check for active work before single-series deletion as well as bulk operations. |
 | Activity | Recurring work was invisible. An absent torrent looked like a live transfer. A stale removal could mark a finished import as cancelled. | Show schedules, check times, outcomes and monitor counts with up to three problem examples. Explain missing transfers, confirm deletion of active torrent data and ignore terminal rows during removal. |
@@ -46,7 +47,7 @@ Metadata refresh and finished-series checks happen **inside the monitor**. Finis
 
 ## Upgrade and verification
 
-The additive SQLite migration creates `series.search_offset` with a zero default. Monitoring remains enabled by default and existing intervals are preserved. Use the normal appdata backup procedure before upgrading. No new external service or dependency is required.
+The additive SQLite migration creates `series.search_offset` with a zero default and `downloads.undelivered` with an empty list. Finished downloads from before the upgrade have no such record, so a short pack can be fetched once more before it is remembered. Monitoring remains enabled by default and existing intervals are preserved. Use the normal appdata backup procedure before upgrading. No new external service or dependency is required.
 
 The regression suite covers repeated migration, scheduler startup and settings changes, wrong-run releases, source aliases, failed scans, backlog rotation, duplicate requests, queue removal, partial batches and Wanted pagination. Browser checks cover phone, landscape and desktop navigation. Live providers, real torrent clients and production library contents were outside the local test environment.
 
@@ -55,7 +56,7 @@ The regression suite covers repeated migration, scheduler startup and settings c
 | Check | Outcome |
 | --- | --- |
 | Backend before changes | 1,138 passed, one Linux-only address-space test skipped on macOS |
-| Backend after changes | 1,159 passed, same skip |
+| Backend after changes | 1,166 passed, same skip |
 | Frontend unit tests | 29 passed |
 | TypeScript and Vite production build | Passed |
 | Playwright with fixture API | 40 passed, five device-specific skips |

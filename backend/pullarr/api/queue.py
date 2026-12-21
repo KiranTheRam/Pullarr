@@ -17,6 +17,7 @@ from ..jobs.tasks import (
     enqueue_direct,
     enqueue_torrent,
     submit_torrent,
+    undelivered_issues,
 )
 from ..models import Download, DownloadKind, DownloadStatus, HistoryEvent, Issue, Series
 from ..schemas import GrabIn, HistoryOut, QueueItemOut, QueueRemoveIn, QueueRemoveOut
@@ -141,6 +142,9 @@ async def resolve_download(download_id: int, session: AsyncSession = Depends(get
     if dl.status != DownloadStatus.NEEDS_ATTENTION:
         raise HTTPException(409, "Only downloads needing attention can be resolved")
     dl.status = DownloadStatus.DONE
+    # Whatever is still missing after the repair is not in this payload.
+    if dl.series_id and (series := await _series_for_grab(session, dl.series_id)):
+        dl.undelivered = undelivered_issues(dl, list(series.issues))
     dl.error = ""
     dl.error_code = ""
     dl.next_retry_at = None

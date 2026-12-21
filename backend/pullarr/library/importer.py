@@ -22,6 +22,7 @@ from ..download.archive import (ARCHIVE_EXTS, IMAGE_EXTS, ArchiveBudget, ImportV
                                 check_container_size, checked_zip_infos, copy_zip_member, expand_rar_pack,
                                 expansion_limit, is_rar, open_zip, validate_archive, zip_member_blocks)
 from ..download.cbz import build_comicinfo, upsert_comicinfo
+from ..filename import normalize_issue_label
 from ..models import Issue, Series
 from ..util import additional_editions, issue_has_editions, natural_key, normalize_title, strip_issue_suffix
 from .matcher import MediaFile, find_media_files, match_files
@@ -263,6 +264,26 @@ def import_payload(
                                move, check_library, files, staging)
 
 
+def _can_be_requested_issue(media: MediaFile, requested: Issue, issues: list[Issue]) -> bool:
+    """Whether an unmatched file's own numbering allows the requested issue.
+
+    Unknown names can use it. A conflicting number or untracked variant is
+    evidence against it. A number that agrees only fails to match when several
+    tracked issues share it, and then the request says which one was meant.
+    """
+    labels = set()
+    if media.metadata_number:
+        labels.add(normalize_issue_label(media.metadata_number))
+    if media.issue_number is not None:
+        name_label = media.coverage.issue_label if media.coverage else ""
+        labels.add(normalize_issue_label(name_label or f"{media.issue_number:g}"))
+    if not labels:
+        return True
+    wanted = normalize_issue_label(requested.display_number or f"{requested.number:g}")
+    shared = sum(normalize_issue_label(i.display_number or f"{i.number:g}") == wanted for i in issues)
+    return labels == {wanted} and shared > 1
+
+
 def _import_payload(
     content_path: Path, series: Series, issues: list[Issue], library_root: Path, template: str,
     force_issue: Issue | None, move: bool, check_library: Callable[[], None] | None,
@@ -396,10 +417,7 @@ def _import_payload(
         force_issue is not None
         and len(media_files) == 1
         and issue_has_editions(force_issue, additional_editions(media_files[0].editions, series, len(issues)))
-        # Unknown names can use the requested issue. A conflicting number
-        # or untracked variant is evidence against that assignment.
-        and not media_files[0].metadata_number
-        and media_files[0].issue_number is None
+        and _can_be_requested_issue(media_files[0], force_issue, issues)
         and not (media_files[0].coverage and (
             media_files[0].coverage.ambiguous or media_files[0].coverage.is_range
             or media_files[0].coverage.volume
