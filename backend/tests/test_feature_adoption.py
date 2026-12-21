@@ -124,6 +124,9 @@ async def test_provenance_tracks_import_and_clears_on_disk_replacement(tmp_path,
     await _mark_imported(session, series, [ImportedFile(dest=first, issue=issue, volume=None, covered=[issue])], download)
     assert (issue.file_source, issue.file_download_id) == ("getcomics", 7)
     later = Download(id=8, kind=DownloadKind.DIRECT, source_name="another")
+    skipped = ImportedFile(dest=first, issue=issue, volume=None, covered=[issue], status="kept_existing")
+    assert await _mark_imported(session, series, [skipped], later) == 0
+    assert (issue.file_source, issue.file_download_id) == ("getcomics", 7)
     await _mark_imported(session, series, [ImportedFile(dest=first, issue=issue, volume=None,
                                                        covered=[issue], status="duplicate")], later)
     assert (issue.file_source, issue.file_download_id) == ("getcomics", 7)

@@ -31,6 +31,7 @@ DEFAULTS: dict[str, str] = {
     "getcomics_service_preference": "main,pixeldrain,mediafire",
     # Where DDL files land before import; empty → <data dir>/ddl
     "ddl_directory": "",
+    "quarantine_retention_days": "2",
     # Torrent download clients (optional)
     "torrent_download_client": "qbittorrent",
     "qbittorrent_url": "http://localhost:8080",
@@ -86,6 +87,16 @@ def parse_monitor_interval(value: str) -> int:
     return minutes
 
 
+def parse_quarantine_days(value: str) -> int:
+    try:
+        days = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Quarantine retention must be a whole number of days") from exc
+    if not 0 <= days <= 365:
+        raise ValueError("Quarantine retention must be between 0 and 365 days")
+    return days
+
+
 def validate_updates(values: dict[str, str]) -> dict[str, str]:
     from .library.naming import validate_template
 
@@ -102,6 +113,8 @@ def validate_updates(values: dict[str, str]) -> dict[str, str]:
             validate_templates(value, required=True)
         elif key == "monitor_interval_minutes":
             value = str(parse_monitor_interval(value))
+        elif key == "quarantine_retention_days":
+            value = str(parse_quarantine_days(value))
         elif key == "finished_series_check_days":
             try:
                 days = int(value)

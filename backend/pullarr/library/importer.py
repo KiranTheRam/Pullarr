@@ -38,7 +38,9 @@ class ImportedFile:
     issue: Issue | None  # a single-issue file
     volume: int | None  # a whole-volume (TPB) archive
     covered: list[Issue] = field(default_factory=list)  # every issue this file backs
-    status: str = "imported"  # imported | duplicate | unmatched
+    # imported | duplicate | unmatched | kept_existing (a pack member whose
+    # issue already has a library file; the existing file was left alone)
+    status: str = "imported"
 
 
 MAX_PACK_EXPANDED_BYTES = MAX_EXPANDED_BYTES
@@ -172,6 +174,14 @@ def _media_matches_series(media: MediaFile, series: Series) -> bool:
     return embedded in titles if embedded else parsed in titles
 
 
+def _already_in_library(issue: Issue, payload_paths: set[Path]) -> bool:
+    if not issue.downloaded or not issue.file_path:
+        return False
+    # A scan can have matched the incoming file itself. It still needs placing.
+    path = Path(issue.file_path)
+    return path.is_file() and path.resolve() not in payload_paths
+
+
 def _dest_ext(media: MediaFile) -> str:
     """Target extension: pack loose images to .cbz, else preserve the archive
     format (normalizing container synonyms)."""
@@ -240,7 +250,7 @@ def import_payload(
     files: list[Path] | None = None,
 ) -> list[ImportedFile]:
     """Copies (or, with move=True, moves) payload files into the library,
-    named by convention. Returns an ImportedFile per placed file, each with the
+    named by convention. Returns an ImportedFile per placed or skipped file, each with the
     issue(s) it backs — one for a single issue, several for a multi-issue
     bundle ("#1-3") or a whole-volume (TPB) archive.
 
@@ -399,7 +409,19 @@ def _import_payload(
         unmatched = [m for m in unmatched if m is not only]
         planned.append((only, force_issue, None, [force_issue], destination(only, force_issue, None)))
 
+    payload_paths = {path.resolve() for path in original_paths} if len(matched) > 1 else set()
     for mf in matched:
+        owners = mf.covered_issues
+        if payload_paths and owners and all(_already_in_library(owner, payload_paths) for owner in owners):
+            # A pack overlapping issues the library already has (e.g. singles
+            # grabbed earlier): keep those files and import the rest, instead
+            # of failing every other issue in the pack on one collision.
+            log.info("Skipping %s from pack: issue already in library", mf.media.path.name)
+            imported.append(ImportedFile(
+                dest=Path(owners[0].file_path), issue=mf.issue, volume=mf.volume,
+                covered=owners, status="kept_existing",
+            ))
+            continue
         planned.append((mf.media, mf.issue, mf.volume, mf.covered_issues,
                         destination(mf.media, mf.issue, mf.volume)))
     for media in unmatched:

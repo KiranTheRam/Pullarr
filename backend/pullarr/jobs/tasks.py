@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from .. import kavita, notifications
-from ..config import config
 from ..db import session_scope
 from ..download.coordination import importing_download, _importing_downloads
 from ..download.ddl import DownloadCancelled, download_release
@@ -24,7 +23,7 @@ from ..download.clients import CLIENT_NAMES, client_enabled, create_client, sele
 from ..download.torrent import (
     TorrentAlreadyExists, TorrentClientError, fetch_torrent, magnet_btih_hex, normalize_btih,
 )
-from ..library.importer import import_payload
+from ..library.importer import ImportedFile, import_payload
 from ..library.scanner import (LibraryUnavailableError, library_unavailable, recorded_files_expect_content,
                                require_root_available, resolve_folders, root_unavailable)
 from ..library.work import run_library_work, update_file_state
@@ -42,6 +41,7 @@ from ..models import (
     SeriesStatus,
 )
 from ..monitoring import issue_wanted, resolve_initial_future
+from .quarantine import QUARANTINE_PATH_PREFIX, quarantine_payload, staging_dir
 from .service import update_job
 from ..sources import registry
 from ..sources.base import SourceRelease
@@ -679,21 +679,6 @@ async def enqueue_torrent(
 
 # ------------------------------------------------------------ DDL downloads
 
-def _staging_dir(values: dict[str, str]) -> Path:
-    configured = values.get("ddl_directory", "").strip()
-    return Path(configured) if configured else (config.data_dir / "ddl")
-
-
-def _quarantine_payload(payload_dir: Path, values: dict[str, str], download_id: int) -> Path:
-    quarantine = _staging_dir(values) / "quarantine"
-    quarantine.mkdir(parents=True, exist_ok=True)
-    target = quarantine / f"download-{download_id}"
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
-    shutil.move(str(payload_dir), target)
-    return target
-
-
 def _download_error_code(exc: Exception) -> str:
     causes = list(error_chain(exc))
     # Local failures take precedence over the transfer they interrupted.
@@ -909,7 +894,7 @@ async def _run_direct_attempt(
     payload_dir: Path | None = None
     try:
         payload_dir = await download_release(
-            source, dl.payload, _staging_dir(values),
+            source, dl.payload, staging_dir(values),
             progress_cb=on_progress, cancel_cb=should_cancel,
         )
         # Hold through all later awaits, cleanup and completion bookkeeping.
@@ -948,9 +933,9 @@ async def _run_direct_attempt(
         code = _download_error_code(exc)
         if payload_dir is not None and code in {"import_collision", "invalid_archive"}:
             try:
-                kept = _quarantine_payload(payload_dir, values, dl.id)
+                kept = await run_in_threadpool(quarantine_payload, payload_dir, values, dl.id)
                 payload_dir = None
-                exc = RuntimeError(f"{exc}; downloaded payload kept at {kept}")
+                exc = RuntimeError(f"{exc}{QUARANTINE_PATH_PREFIX}{kept}")
             except OSError as quarantine_error:
                 log.warning("could not quarantine failed payload: %s", quarantine_error)
         await _record_direct_failure(session, dl, series, issue, exc, values)
@@ -960,7 +945,7 @@ async def _run_direct_attempt(
             await run_in_threadpool(shutil.rmtree, payload_dir, ignore_errors=True)
 
     covered_count = await _mark_imported(session, series, imported, dl)
-    needs_attention = covered_count == 0
+    needs_attention, detail = _import_result(imported, dl.title, covered_count)
     dl.status = DownloadStatus.NEEDS_ATTENTION if needs_attention else DownloadStatus.DONE
     dl.progress = 1.0
     dl.next_retry_at = None
@@ -970,18 +955,33 @@ async def _run_direct_attempt(
         series_id=series.id, issue_id=issue.id if issue else None,
         event="needs_attention" if needs_attention else "imported",
         source_name=dl.source_name,
-        detail=(f"{len(imported)} file(s) need manual matching from {dl.title}"
-                if needs_attention else f"{len(imported)} file(s) from {dl.title}"),
+        detail=detail,
     ))
     await session.commit()
-    if not needs_attention:
+    if covered_count:
         notifications.notify_import(values, series.id, f"{covered_count} issue(s) from {dl.title}")
         _notify_kavita(values, series)
+
+
+def _import_result(imported: list[ImportedFile], title: str, covered_count: int) -> tuple[bool, str]:
+    """Return whether manual matching is needed and a summary for history."""
+    kept = [item for item in imported if item.status == "kept_existing"]
+    placed = len(imported) - len(kept)
+    # An entirely owned pack is complete. Skips alone can't resolve unmatched files.
+    needs_attention = covered_count == 0 and (placed > 0 or not kept)
+    action = " need manual matching" if needs_attention else ""
+    detail = f"{placed} file(s){action} from {title}"
+    if kept:
+        labels = [issue.display_number or f"{issue.number:g}" for item in kept for issue in item.covered]
+        detail += ". Kept existing library files for " + ", ".join(f"#{label}" for label in labels)
+    return needs_attention, detail
 
 
 async def _mark_imported(session: AsyncSession, series: Series, imported: list, download: Download | None = None) -> int:
     marked: set[int] = set()
     for item in imported:
+        if item.status == "kept_existing":
+            continue
         covered = list(item.covered)
         if not covered and item.volume is not None:
             # a volume archive covers every issue assigned to that volume
@@ -1193,16 +1193,16 @@ async def _import_torrent(
         await session.commit()
         return
     covered_count = await _mark_imported(session, series, imported, dl)
-    dl.status = DownloadStatus.DONE if covered_count else DownloadStatus.NEEDS_ATTENTION
+    needs_attention, detail = _import_result(imported, dl.title, covered_count)
+    dl.status = DownloadStatus.NEEDS_ATTENTION if needs_attention else DownloadStatus.DONE
     dl.error = ""
     dl.error_code = ""
     dl.progress = 1.0
     session.add(HistoryEvent(
         series_id=series.id,
-        event="imported" if covered_count else "needs_attention",
+        event="needs_attention" if needs_attention else "imported",
         source_name=dl.source_name or "torrent",
-        detail=(f"{len(imported)} file(s) from {dl.title}"
-                if covered_count else f"{len(imported)} file(s) need manual matching from {dl.title}"),
+        detail=detail,
     ))
     await session.commit()
     if covered_count:

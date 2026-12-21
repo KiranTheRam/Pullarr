@@ -270,12 +270,16 @@ test("series actions show their own errors and clear a previous scan result", as
     .mockRejectedValueOnce(new Error("Library root is missing"));
   mount(<Routes><Route path="/series/:id" element={<SeriesDetail />} /></Routes>, "/series/1");
   const user = userEvent.setup();
-  const scan = await screen.findByRole("button", { name: "Scan Disk" });
-  await user.click(scan);
+  const scan = async () => {
+    await user.click(await screen.findByRole("button", { name: "Files" }));
+    await user.click(screen.getByRole("button", { name: "Scan disk" }));
+  };
+  await scan();
   await screen.findByText("Scan complete.");
-  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await user.click(screen.getByRole("button", { name: "More" }));
+  await user.click(screen.getByRole("button", { name: "Refresh metadata" }));
   await screen.findByText("Refresh failed.");
-  await user.click(scan);
+  await scan();
   await screen.findByText("Scan disk failed.");
   expect(screen.queryByText("Scan complete.")).toBeNull();
   expect(screen.getAllByRole("alert").map((node) => node.textContent)).toEqual([
@@ -306,4 +310,19 @@ test("Transmission can be tested and selected for new torrent grabs", async () =
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/settings", {
     ...saved, transmission_enabled: "true", torrent_download_client: "transmission",
   }));
+});
+
+test("quarantine defaults to two days and allows disabling expiry", async () => {
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {} : []);
+  vi.mocked(api.put).mockImplementation(async (_, body) => body);
+  mount(<Settings />);
+  const user = userEvent.setup();
+  const days = await screen.findByRole("spinbutton", { name: "Quarantine retention (days)" });
+  expect((days as HTMLInputElement).value).toBe("2");
+  await user.clear(days);
+  await user.type(days, "0");
+  await user.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/settings", expect.objectContaining({
+    quarantine_retention_days: "0",
+  })));
 });

@@ -4,6 +4,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from ..db import session_scope
 from .. import settings_service
+from .quarantine import cleanup_quarantine
 from .tasks import monitor_all, process_direct_queue, sync_torrent_clients
 from .service import recover_interrupted_downloads, recover_interrupted_jobs
 
@@ -40,6 +41,10 @@ async def start() -> None:
     scheduler.add_job(
         monitor_all, "interval", minutes=interval,
         id="monitor", max_instances=1, coalesce=True,
+    )
+    scheduler.add_job(
+        cleanup_quarantine, "interval", hours=1,
+        id="quarantine_cleanup", max_instances=1, coalesce=True,
     )
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)
