@@ -191,13 +191,43 @@ recreated.
 2. The monitor job (default: hourly) diffs GetComics posts against monitored,
    missing, **released** issues (future cover dates are left alone). Recent
    issues come from a series-wide search; older stragglers get targeted
-   per-issue searches, a few per pass.
+   per-issue searches. Each scheduled pass targets up to five gaps per source
+   or indexer and rotates through the backlog. **Search missing** on a series
+   checks all released gaps regardless of monitoring.
 3. A grab resolves the post's *DOWNLOAD NOW* main-server link, streams the
    file to a staging directory, then imports it: filename-matched to issues,
    renamed to convention, `ComicInfo.xml` injected (CBZ only). For packs with
    multiple matches, Pullarr keeps existing library copies and imports the
-   missing issues. A single-issue grab with no filename match can still be
-   matched to the requested issue.
+   missing issues. A single file without a readable number can use the
+   requested issue. An untracked number or variant stays unmatched.
+
+## Background tasks
+
+Open **Activity → Jobs** for the schedule, current work, last result and next
+check. Scheduled results reset on restart. Recent jobs shows saved requests
+such as **Search missing**, **Refresh metadata** and **Scan library**.
+The API exposes the schedule at `GET /api/v1/system/schedule`.
+
+| Task | Default interval | What happens |
+| --- | --- | --- |
+| Series monitor | 60 minutes | Checks monitored series, refreshes metadata when due, scans folders and searches for missing monitored issues. |
+| Direct downloads | 10 seconds | Picks up queued releases and due retries. Processes one at a time until the queue has no ready items. |
+| Torrent sync | 20 seconds | Checks tracked transfers and imports completed files. Pauses when both clients are disabled. |
+| Quarantine cleanup | 1 hour | Expires eligible staging folders after two days by default. Set retention to 0 in **Settings → Sources** to pause expiry. |
+
+**Settings → Automation** controls automatic monitoring, its interval, the
+finished-series interval and download retries. Pausing monitoring lets the
+current series finish. Manual searches, queued downloads, torrent sync and
+quarantine cleanup remain independent. Changes take effect when saved.
+
+The monitor checks finished or cancelled series with all issues downloaded
+every seven days by default. Metadata refresh is due after 30 days for finished
+or cancelled runs and 24 hours for other runs. These checks happen inside a
+monitor pass. A failed scan stops automatic grabs for that series until a
+successful pass. Other series continue.
+
+See the [reliability review](docs/reviews/2026-12-21-reliability.md) for
+matching rules, recovery behavior and remaining limitations.
 
 ## Local development
 
@@ -319,6 +349,10 @@ quarantine or when its files were last modified, whichever is later. The rule
 also applies to older packs identified by the saved path in Activity. Expiry
 keeps the failure record and leaves the library alone. A new quarantine for
 the same download ID replaces the previous copy.
+
+Removing an active torrent from Queue asks the client to delete its downloaded
+data. The UI asks for confirmation. Removing a download does not prevent a
+future monitor pass from finding it again.
 
 **Block release** excludes that release only. Alternatives remain eligible.
 For **needs attention** items, use **Map files** to associate downloaded files with
@@ -499,7 +533,8 @@ provide templates, one per line:
 {series} #{issue:03d} {year}
 ```
 
-Variants are tried in order until an indexer returns results. `{year}` uses the
+Automatic searches try the next template when the indexer returns only
+unsuitable results. Interactive searches show the first nonempty result set. `{year}` uses the
 issue's release year, falling back to the series year. A series-wide search uses
 the search title alone. The release-search dialog also accepts a manual query;
 leave it blank to return to automatic queries. Scheduled and Search Missing jobs
