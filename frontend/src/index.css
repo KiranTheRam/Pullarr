@@ -640,6 +640,12 @@ table.data-table {
   flex-wrap: wrap;
 }
 
+/* Outcome of a search/refresh started from the series page. */
+.job-result { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; }
+.job-result ul { flex: 1 1 280px; margin: 0; padding-left: 18px; }
+.job-result li + li { margin-top: 2px; }
+.job-result .btn { margin-left: auto; }
+
 .activity-chip {
   display: inline-flex;
   align-items: center;

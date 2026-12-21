@@ -19,6 +19,7 @@ from ..util import (
     declared_issue_editions,
     edition_markers,
     filename_edition_markers,
+    is_collected_entry,
     issue_has_editions,
     normalize_title,
     parse_issue_number,
@@ -260,14 +261,13 @@ def match_files(media: list[MediaFile], issues: list[Issue], series: Series | No
         # while keeping a collection's first-page metadata out of span matching.
         label = ""
         if whole_volume and (volume := mf.volume_number) is not None and volume not in issues_in_volume:
-            # Some series track trades as individual entries. Require a
-            # matching ComicInfo number and an explicitly collected entry.
-            if (normalize_issue_label(mf.metadata_number) == str(volume)
+            # Some series track trades as individual entries ("Volume One",
+            # or tagged TPB/HC). Embedded metadata, when present, must agree
+            # on the number and series; the entry must be a collected one.
+            if ((not mf.metadata_number or normalize_issue_label(mf.metadata_number) == str(volume))
                     and (not mf.metadata_series or normalize_title(mf.metadata_series) in series_titles)):
                 collected = [i for i in by_label.get(str(volume), [])
-                             if COLLECTED_EDITION in declared_issue_editions(
-                                 i.display_number or "", i.title or "", i.format or "",
-                             ) and issue_has_editions(i, editions)]
+                             if is_collected_entry(i) and issue_has_editions(i, editions)]
                 if len(collected) == 1:
                     matched.append(MatchedFile(mf, collected[0], None, collected))
                     continue
@@ -305,6 +305,10 @@ def match_files(media: list[MediaFile], issues: list[Issue], series: Series | No
         elif mf.volume_range is not None:
             lo, hi = mf.volume_range
             covered = [c for c in issues if c.volume is not None and lo <= c.volume <= hi]
+            if not covered and not issues_in_volume:
+                # one archive spanning several trades tracked as entries
+                covered = [c for c in issues
+                           if is_collected_entry(c) and _plain_display_number(c) and lo <= c.number <= hi]
             matched.append(MatchedFile(media=mf, issue=None, volume=None,
                                        covered_issues=covered))
         elif mf.volume_number is not None and mf.volume_number in issues_in_volume:

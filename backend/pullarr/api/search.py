@@ -10,7 +10,7 @@ from ..metadata.ranking import rank_results, split_query_year
 from ..models import Issue, Series
 from ..schemas import MetadataResult, ReleaseOut, ReleaseSearchOut
 from ..sources import registry
-from ..util import normalize_title, release_covers_issue, strip_issue_suffix
+from ..util import normalize_title, release_covers_issue, release_title_matches
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -110,7 +110,7 @@ async def search_releases(
                 found = [
                     r for r in found
                     if release_covers_issue(r, issue, series)
-                    and normalize_title(strip_issue_suffix(r.title)) in wanted
+                    and release_title_matches(r.title, wanted)
                 ]
             else:
                 found = await src.search_releases(q.strip()) if q and q.strip() else await src.list_releases(term)

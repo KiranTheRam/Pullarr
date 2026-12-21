@@ -255,3 +255,51 @@ async def test_modern_multipart_buttons_remain_one_option(collection_source):
     assert await collection_source.resolve_downloads(COLLECTION_URL) == [
         ["https://files.test/part1", "https://files.test/part2"]
     ]
+
+
+# Older list-style trade posts: one row per book, plain-text title, and
+# "Main Server | TERABOX | …" text links (getcomics.org Time Runs Out post).
+TRADE_URL = "https://getcomics.org/marvel/avengers-time-runs-out-vol-1-4-tpb/"
+TRADE_POST = """<html><body><div class="post-contents">
+<ul><li><a href="https://getcomics.info/marvel/secret-wars-tpb-2016/"><strong>Secret Wars (TPB) (2016)</strong></a></li></ul>
+<p style="text-align: center;"><strong>Avengers &#8211; Time Runs Out Vol. 1 &#8211; 4 (TPB)</strong><br/>
+<strong>Size :</strong> 847 MB</p>
+<ul>
+<li>Avengers &#8211; Time Runs Out Vol. 1 (2015) (210 MB)<strong> :</strong><br/><strong>
+<a href="https://getcomics.org/dls/vol-one"><span>Main Server</span></a> |
+<a href="https://1024terabox.com/s/one"><span>TERABOX</span></a> |
+<a href="https://datanodes.to/one/Avengers_-_Time_Runs_Out_v01.cbr"><span>DATANODES</span></a></strong></li>
+<li>Avengers &#8211; Time Runs Out Vol. 3 (2016) (231 MB)<strong> :</strong><br/><strong>
+<a href="https://getcomics.org/dls/vol-three"><span>Main Server</span></a> |
+<a href="https://vikingfile.com/f/three"><span>VIKINGFILE</span></a></strong></li>
+</ul></div></body></html>"""
+
+
+def test_list_style_trade_rows_become_bundles():
+    from pullarr.sources.getcomics import parse_collection_bundles
+    bundles = parse_collection_bundles(TRADE_POST)
+    assert [b.title for b in bundles] == [
+        "Avengers – Time Runs Out Vol. 1 (2015) (210 MB)",
+        "Avengers – Time Runs Out Vol. 3 (2016) (231 MB)",
+    ]
+    assert [main_server_links(b.buttons) for b in bundles] == [
+        ["https://getcomics.org/dls/vol-one"], ["https://getcomics.org/dls/vol-three"],
+    ]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_multi_volume_trade_post_expands_per_volume(collection_source, monkeypatch):
+    parent = SourceRelease(source_name="getcomics", external_id=TRADE_URL, url=TRADE_URL,
+                           title="Avengers – Time Runs Out Vol. 1 – 4 (TPB) (2015)", year=2015)
+
+    async def search(*args, **kwargs):
+        return [parent]
+    monkeypatch.setattr(collection_source, "_search_pages", search)
+    respx.get(TRADE_URL).respond(200, text=TRADE_POST)
+    releases = await collection_source.list_releases("Avengers – Time Runs Out")
+    assert [(r.volume_number, r.issue_number, r.year, r.size_text) for r in releases] == [
+        (1, None, 2015, "210 MB"), (3, None, 2016, "231 MB"),
+    ]
+    options = await collection_source.resolve_downloads(releases[1].external_id)
+    assert options == [["https://getcomics.org/dls/vol-three"]]

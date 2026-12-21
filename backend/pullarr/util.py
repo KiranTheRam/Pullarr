@@ -299,6 +299,60 @@ def issue_has_editions(issue, markers: set[str]) -> bool:
     return markers <= carried
 
 
+_NUMBER_WORDS = (
+    "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen"
+    "|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty"
+)
+# "Volume One", "Vol. 2", "Book 3: …" as the whole identity of a tracked entry
+_COLLECTED_ENTRY_TITLE = re.compile(
+    rf"^\s*(?:vol(?:ume)?\.?|book)\s*(?:\d+|{_NUMBER_WORDS})\b", re.I
+)
+
+
+def is_collected_entry(issue) -> bool:
+    """Whether a tracked entry is itself one collected volume.
+
+    ComicVine lists many trade/hardcover lines as their own series whose
+    "issues" are the books: Avengers: Time Runs Out (2015) #1-4 are titled
+    "Volume One" … "Volume Four". Such an entry is satisfied by a release or
+    file for that volume number ("… Vol. 2 (TPB)")."""
+    if _COLLECTED_ENTRY_TITLE.match(issue.title or ""):
+        return True
+    return COLLECTED_EDITION in declared_issue_editions(
+        issue.display_number or "", issue.title or "", issue.format or "",
+    )
+
+
+def collected_volume_span(title: str) -> tuple[int, int] | None:
+    """Volumes a collected release covers when it names volumes and no
+    issues: "X Vol. 1 – 4 (TPB)" → (1, 4), "X Vol. 3 (TPB)" → (3, 3)."""
+    coverage = parse_filename(title)
+    if coverage.ambiguous or coverage.issue is not None or coverage.volume is None:
+        return None
+    lo, hi = coverage.volume
+    return (lo, hi) if lo <= hi else None
+
+
+_COLLECTED_TITLE_MARKERS = ("vol", "volume", "tpb", "hc", "hardcover", "omnibus")
+
+
+def release_title_matches(title: str, wanted_titles: set[str]) -> bool:
+    """Whether a release is for one of the wanted series titles. Collected
+    editions keep the base title and append a volume/format marker
+    ("Avengers – Time Runs Out Vol. 1 – 4"); numbered issues must match
+    exactly so similarly named series do not bleed into one another."""
+    parsed = normalize_title(strip_issue_suffix(title))
+    if parsed in wanted_titles:
+        return True
+    if parse_filename(title).issue is not None:
+        return False
+    return any(
+        parsed == f"{wanted} {marker}" or parsed.startswith(f"{wanted} {marker} ")
+        for wanted in wanted_titles if wanted
+        for marker in _COLLECTED_TITLE_MARKERS
+    )
+
+
 def release_matches_edition(title: str, issue, series=None) -> bool:
     issue_count = series.total_issues if series is not None else 0
     markers = additional_editions(filename_edition_markers(title), series, issue_count)
@@ -381,7 +435,15 @@ def release_covers_issue(release, issue, series=None) -> bool:
         if series is None:
             return False
         standalone = standalone_issue_for_release(series, release.title)
-        return standalone is not None and (standalone is issue or standalone.id == issue.id)
+        if standalone is not None:
+            return standalone is issue or standalone.id == issue.id
+        # A trade line tracked as issues: "Vol. 1 – 4 (TPB)" covers entries 1-4.
+        span = collected_volume_span(release.title)
+        return (
+            span is not None
+            and is_collected_entry(issue)
+            and span[0] <= issue.number <= span[1]
+        )
     hi = release.issue_end if release.issue_end is not None else release.issue_number
     return release.issue_number <= issue.number <= hi
 

@@ -19,11 +19,12 @@ from datetime import datetime, timezone
 from urllib.parse import urldefrag, urljoin
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from .. import USER_AGENT
 from ..util import (
     RateLimiter,
+    collected_volume_span,
     has_issue_marker,
     normalize_title,
     parse_issue_number,
@@ -53,6 +54,27 @@ class DownloadButton:
     url: str
 
 
+# Labels of the primary file host: newer posts say DOWNLOAD NOW, older
+# list-style posts say Main Server. Both are /dls/ links that redirect.
+MAIN_SERVER_LABELS = {"DOWNLOAD NOW", "MAIN SERVER"}
+BUNDLE_LINK_LABELS = {"LINK 1", "LINK 2", "PIXELDRAIN", "MEDIAFIRE"} | MAIN_SERVER_LABELS
+
+
+def _leading_text(item: Tag) -> str:
+    """A list row's text before its first line break or link:
+    "Avengers – Time Runs Out Vol. 1 (2015) (210 MB) :" in
+    <li>Avengers … (210 MB)<strong> :</strong><br/><strong><a>Main Server</a> …"""
+    parts: list[str] = []
+    for node in item.children:
+        if isinstance(node, NavigableString):
+            parts.append(str(node))
+        elif isinstance(node, Tag):
+            if node.name in {"br", "a", "ul", "ol"} or node.find("a"):
+                break
+            parts.append(node.get_text(" "))
+    return re.sub(r"\s+", " ", "".join(parts)).strip().rstrip(" :")
+
+
 @dataclass
 class CollectionBundle:
     title: str
@@ -70,15 +92,19 @@ def parse_collection_bundles(html: str) -> list[CollectionBundle]:
     content = soup.select_one(".post-contents, .entry-content, .post-content") or soup
     bundles = []
     for item in content.find_all("li"):
-        heading = item.find(["strong", "b"])
-        if heading is None or heading.find("a") or item.find("li"):
+        if item.find("li"):
             continue
-        title = re.sub(r"\s+", " ", heading.get_text(" ", strip=True)).rstrip(" :")
+        heading = item.find(["strong", "b"])
+        title = ""
+        if heading is not None and not heading.find("a"):
+            title = re.sub(r"\s+", " ", heading.get_text(" ", strip=True)).rstrip(" :")
+        if not title:
+            # older posts: the book's name is plain text ahead of the links
+            title = _leading_text(item)
         buttons = [
             DownloadButton(a.get_text(" ", strip=True).upper(), a["href"])
             for a in item.find_all("a", href=True)
-            if a.get_text(" ", strip=True).upper() in
-            {"LINK 1", "LINK 2", "DOWNLOAD NOW", "PIXELDRAIN", "MEDIAFIRE"}
+            if a.get_text(" ", strip=True).upper() in BUNDLE_LINK_LABELS
         ]
         if title and buttons:
             key = hashlib.sha256(title.encode()).hexdigest()[:20]
@@ -179,7 +205,7 @@ def parse_download_buttons(html: str) -> list[DownloadButton]:
 def main_server_links(buttons: list[DownloadButton]) -> list[str]:
     """The main-server ("DOWNLOAD NOW") links — resolve to a direct file via a
     plain redirect. Multi-part packs have several (all parts of one release)."""
-    return [b.url for b in buttons if b.label.upper() == "DOWNLOAD NOW"]
+    return [b.url for b in buttons if b.label.upper() in MAIN_SERVER_LABELS]
 
 
 def mirror_link(buttons: list[DownloadButton], label: str) -> str | None:
@@ -297,7 +323,12 @@ class GetComicsSource(DDLSource):
     async def _expand_collections(self, releases: list[SourceRelease]) -> list[SourceRelease]:
         expanded = []
         for release in releases:
-            if release.issue_number is None and "collection" in release.title.lower():
+            span = collected_volume_span(release.title)
+            # Collections and multi-volume trade posts ("Vol. 1 – 4") list
+            # each book separately; expand them so each is grabbed on its own.
+            if release.issue_number is None and (
+                "collection" in release.title.lower() or (span is not None and span[0] < span[1])
+            ):
                 resp = await rl_request(self._client, "GET", release.url, limiter=_limiter)
                 resp.raise_for_status()
                 bundles = parse_collection_bundles(resp.text)
