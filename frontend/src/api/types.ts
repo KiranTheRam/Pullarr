@@ -148,6 +148,7 @@ export interface Release {
   magnet: string;
   size_text: string;
   year: number | null;
+  year_span?: [number, number] | null;
   posted_at: string | null;
   size_bytes: number;
   seeders: number;

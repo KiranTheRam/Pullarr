@@ -79,6 +79,20 @@ test("activity tabs retain bulk selection and fit", async ({ page }) => {
   }
 });
 
+test("scheduled jobs link to monitoring controls and back", async ({ page }) => {
+  await page.goto("/activity?tab=jobs");
+  await expect(page.getByText("1 checked, 1 failed")).toBeVisible();
+  await expect(page.getByText("Paused", { exact: true })).toBeVisible();
+  await fitsScreen(page);
+  await press(page.getByRole("link", { name: "Automation settings" }));
+  const monitor = page.getByRole("switch", { name: "Automatic monitoring" });
+  await expect(monitor).toBeInViewport();
+  await press(monitor);
+  await expect(monitor).toHaveAttribute("aria-checked", "false");
+  await press(page.getByRole("link", { name: "View scheduled tasks" }));
+  await expect(page.getByText("Series monitor")).toBeVisible();
+});
+
 test("installed shell gives a reconnect screen and never caches private data", async ({ page, context }) => {
   await page.goto("/series/1");
   await page.evaluate(async () => {

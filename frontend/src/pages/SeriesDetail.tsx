@@ -156,13 +156,26 @@ export function InteractiveSearch({
 
   const grabSelected = useMutation({
     mutationFn: async (releases: Release[]) => {
+      let accepted = 0;
       for (const release of releases) {
-        await grabRelease(release);
+        try {
+          await grabRelease(release);
+        } catch (error) {
+          throw new Error(`Queued ${accepted} of ${releases.length}. ${release.title} — ${(error as Error).message}`);
+        }
+        accepted++;
+        setSelectedDdl((current) => {
+          const next = new Set(current);
+          next.delete(releaseKey(release));
+          return next;
+        });
       }
     },
-    onSuccess: (_, releases) => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["queue"] });
       queryClient.invalidateQueries({ queryKey: ["history"] });
+    },
+    onSuccess: (_, releases) => {
       onGrabbed?.(releases.length);
       onClose();
     },
@@ -229,13 +242,13 @@ export function InteractiveSearch({
           </div>
           {ddlSelectable.length > 0 && (
             <div className="release-actions">
-              <button className="btn sm" onClick={toggleAllVisibleDdl}>
+              <button className="btn sm" disabled={grabSelected.isPending} onClick={toggleAllVisibleDdl}>
                 {allVisibleDdlSelected ? "Clear selected" : "Select all"}
               </button>
               <span>{selectedVisibleDdl.length} selected</span>
               <button
                 className="btn primary sm"
-                disabled={selectedVisibleDdl.length === 0 || grabSelected.isPending}
+                disabled={selectedVisibleDdl.length === 0 || grabSelected.isPending || grab.isPending}
                 onClick={() => grabSelected.mutate(selectedVisibleDdl)}
               >
                 {grabSelected.isPending ? "Grabbing..." : "Grab selected"}
@@ -261,6 +274,7 @@ export function InteractiveSearch({
                         <input
                           type="checkbox"
                           aria-label={`Select ${r.title}`}
+                          disabled={grabSelected.isPending}
                           checked={selectedDdl.has(releaseKey(r))}
                           onChange={() => toggleDdl(r)}
                         />
@@ -286,7 +300,7 @@ export function InteractiveSearch({
                     )}
                   </td>
                   <td className="cell-size">{r.kind === "torrent" ? formatBytes(r.size_bytes) : r.size_text || "—"}</td>
-                  <td className="cell-peers">{r.kind === "torrent" ? `${r.seeders}/${r.leechers}` : r.year ?? "—"}</td>
+                  <td className="cell-peers">{r.kind === "torrent" ? `${r.seeders}/${r.leechers}` : r.year_span?.join("–") ?? r.year ?? "—"}</td>
                   <td className="cell-grab">
                     <button
                       className="btn icon-btn"
@@ -384,7 +398,7 @@ export default function SeriesDetail() {
     queryFn: () => api.get<QueueItem[]>("/queue"),
     refetchInterval: 2000,
   });
-  const { data: recentJobs } = useQuery({
+  const { data: recentJobs, error: jobsError } = useQuery({
     queryKey: ["jobs", seriesId],
     queryFn: () => api.get<JobItem[]>(`/jobs?series_id=${seriesId}&limit=10`),
     refetchInterval: 2000,
@@ -393,6 +407,15 @@ export default function SeriesDetail() {
   const finishedJob = watchedJob?.seriesId === seriesId
     ? recentJobs?.find((job) => job.id === watchedJob.id && (job.status === "done" || job.status === "failed"))
     : undefined;
+  const waitingForJob = watchedJob?.seriesId === seriesId && !finishedJob && !jobsError && Boolean(workNotice);
+  const seriesBusy = Boolean(jobs?.length || waitingForJob);
+  useEffect(() => {
+    if (!finishedJob) return;
+    setWorkNotice(null);
+    queryClient.invalidateQueries({ queryKey: ["series"] });
+    queryClient.invalidateQueries({ queryKey: ["wanted"] });
+    queryClient.invalidateQueries({ queryKey: ["queue"] });
+  }, [finishedJob?.id, queryClient]);
 
   useEffect(() => {
     setShowAddSyncNotice(Boolean(locationState?.addedSeries));
@@ -431,7 +454,7 @@ export default function SeriesDetail() {
     onSuccess: (res) => {
       setWatchedJob({ id: res.job_id, label: "Refresh", seriesId });
       showWorkNotice("Refreshing metadata, source links, and issues…");
-      setTimeout(invalidate, 4000);
+      queryClient.invalidateQueries({ queryKey: ["jobs", seriesId] });
     },
   });
 
@@ -440,7 +463,7 @@ export default function SeriesDetail() {
     onSuccess: (res) => {
       setWatchedJob({ id: res.job_id, label: "Search", seriesId });
       showWorkNotice("Searching sources for every missing released issue — grabs land in the queue…");
-      setTimeout(invalidate, 4000);
+      queryClient.invalidateQueries({ queryKey: ["jobs", seriesId] });
     },
   });
 
@@ -607,7 +630,7 @@ export default function SeriesDetail() {
           className="btn primary"
           title="Search sources now and grab every missing released issue, regardless of monitoring"
           onClick={() => searchMissing.mutate()}
-          disabled={searchMissing.isPending}
+          disabled={searchMissing.isPending || refresh.isPending || seriesBusy}
         >
           <Icon name="search-missing" /> Search missing
         </button>
@@ -633,7 +656,7 @@ export default function SeriesDetail() {
               hint: "Find duplicate or orphaned files" },
           ]}
           series={[
-            { label: "Refresh metadata", icon: "refresh", disabled: refresh.isPending,
+            { label: "Refresh metadata", icon: "refresh", disabled: refresh.isPending || searchMissing.isPending || seriesBusy,
               run: () => refresh.mutate(), hint: "Refresh metadata, source links, issues, and library state" },
             { label: "Automation", icon: "settings", run: () => setShowAutomation(true) },
             { label: "Remove series", icon: "close", disabled: deleteSeries.isPending,
@@ -654,6 +677,7 @@ export default function SeriesDetail() {
           </div>
         )}
         {([
+          ["Check job status", jobsError],
           ["Refresh", refresh.error],
           ["Search missing issues", searchMissing.error],
           ["Scan disk", scan.error],

@@ -1,3 +1,4 @@
+import { Link, useLocation } from "react-router-dom";
 import { Icon } from "../components/Icon";
 import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -492,6 +493,11 @@ export default function Settings() {
     queryFn: () => api.get<SettingsType>("/settings"),
   });
 
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (saved && hash === "#automation") document.getElementById("automation")?.scrollIntoView();
+  }, [hash, Boolean(saved)]);
+
   const [draft, setDraft] = useState<SettingsType | null>(() => settingsDraft);
   const form = draft ?? saved ?? {};
   const setForm = (value: SettingsType) => { settingsDraft = value; setDraft(value); };
@@ -509,6 +515,7 @@ export default function Settings() {
     mutationFn: () => api.put<SettingsType>("/settings", form),
     onSuccess: (data) => {
       queryClient.setQueryData(["settings"], data);
+      queryClient.invalidateQueries({ queryKey: ["schedule"] });
       discardDraft();
     },
   });
@@ -606,17 +613,29 @@ export default function Settings() {
             <label>Issue naming</label>
             {text("naming_template")}
           </div>
+        </div>
+        <div className="settings-section" id="automation">
+          <h3>Automation</h3>
+          <p className="section-hint">
+            The monitor refreshes metadata, scans folders and searches for missing issues.
+            Pausing lets the current series finish. Manual searches and queued downloads continue.{" "}
+            <Link to="/activity?tab=jobs">View scheduled tasks</Link>
+          </p>
           <div className="form-row">
-            <label>Monitor interval (minutes)</label>
+            <label>Automatic monitoring</label>
+            <Toggle label="Automatic monitoring" on={form.monitor_enabled !== "false"} onChange={setBool("monitor_enabled")} />
+          </div>
+          <div className="form-row">
+            <label htmlFor="monitor_interval_minutes">Monitor interval (minutes)</label>
             {text("monitor_interval_minutes")}
           </div>
           <div className="form-row">
-            <label>Finished, complete series (days)</label>
+            <label htmlFor="finished_series_check_days">Finished, complete series (days)</label>
             {text("finished_series_check_days")}
-            <span style={{ color: "var(--text-faint)", fontSize: 13 }}>Check less often; monitoring stays on.</span>
+            <span style={{ color: "var(--text-faint)", fontSize: 13 }}>Applies only when all issues are downloaded.</span>
           </div>
           <div className="form-row">
-            <label>Download retries</label>
+            <label htmlFor="download_retry_attempts">Download retries</label>
             {text("download_retry_attempts")}
             <span style={{ color: "var(--text-faint)", fontSize: 13 }}>Retries transient failures with exponential backoff.</span>
           </div>

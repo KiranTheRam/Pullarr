@@ -819,6 +819,15 @@ table.data-table {
   font-size: 12.5px;
 }
 
+.schedule h2, .jobs-heading { font-size: 17px; margin-bottom: 10px; }
+.jobs-heading { margin-top: 28px; }
+.schedule p, .schedule-note { color: var(--text-dim); font-size: 13px; line-height: 1.5; }
+.schedule p { margin-bottom: 12px; }
+.schedule-note { margin-top: 4px; max-width: 42ch; white-space: normal; }
+.schedule a, .settings-section .section-hint a { color: var(--info); }
+.schedule-table td, .jobs-table td { white-space: normal; overflow-wrap: anywhere; }
+#automation { scroll-margin-top: 16px; }
+
 /* ---------- forms / settings ---------- */
 
 .settings-section {

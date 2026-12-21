@@ -36,7 +36,11 @@ createServer(async (request, response) => {
     if (endpoint === "/wanted") data = [{ ...issue, issue_id: 1, series_id: 1, series_title: title, series_monitored: true, issue_monitored: true }];
     if (endpoint === "/queue" || endpoint === "/queue/failed") data = [download];
     if (endpoint === "/history") data = [{ id: 1, series_id: 1, series_title: title, event: "grabbed", detail: path, source_name: "getcomics", created_at: download.created_at }];
-    if (endpoint === "/jobs") data = [{ id: 1, series_id: 1, series_title: title, kind: "refresh", phase: "metadata", status: "running", progress: .3, detail: path }];
+    if (endpoint === "/system/schedule") data = [
+      { id: "monitor", interval_seconds: 3600, next_run_at: download.created_at, outcome: "warning", finished_at: download.created_at, detail: "1 checked, 1 failed" },
+      { id: "torrent_sync", interval_seconds: 20, next_run_at: null },
+    ];
+    if (endpoint === "/jobs") data = [{ id: 1, series_id: 1, series_title: title, created_at: download.created_at, kind: "refresh", phase: "metadata", status: "running", progress: .3, detail: path }];
     if (endpoint === "/calendar") data = [{ series_id: 1, series_title: title, issue_id: 1, issue_number: "36", issue_title: issue.title, released_at: new Date().toISOString(), downloaded: false }];
     if (endpoint === "/settings") data = { source_priority: "getcomics", metron_enabled: "false", torznab_indexers: JSON.stringify([{ id: "test", name: "Prowlarr", url: path, api_key: "", categories: "7030", enabled: true, search_type: "search" }]) };
     if (endpoint === "/sources") data = ["getcomics"];

@@ -1,23 +1,12 @@
+import { PageControls, PAGE_SIZE } from "../components/PageControls";
 import DataTable from "../components/DataTable";
 import { Icon } from "../components/Icon";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { HistoryItem, JobItem, QueueItem } from "../api/types";
 import { EmptyState, QueryError, Spinner, statusPill, Toolbar } from "../components/common";
-
-const PAGE_SIZE = 50;
-
-function PageControls({ offset, next, pending, setOffset }: {
-  offset: number; next: boolean; pending: boolean; setOffset: (offset: number) => void;
-}) {
-  return <div className="table-actions" style={{ display: "flex", gap: 12, marginBlock: 12 }}>
-    <button className="btn" disabled={offset === 0 || pending} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>Previous</button>
-    <span>Page {Math.floor(offset / PAGE_SIZE) + 1}</span>
-    <button className="btn" disabled={!next || pending} onClick={() => setOffset(offset + PAGE_SIZE)}>Next</button>
-  </div>;
-}
 
 function RetryStatus({ item }: { item: QueueItem }) {
   const seconds = item.next_retry_at ? Math.max(0, Math.ceil((Date.parse(item.next_retry_at) - Date.now()) / 1000)) : null;
@@ -25,6 +14,13 @@ function RetryStatus({ item }: { item: QueueItem }) {
     {item.attempt_count > 0 && `Attempt ${item.attempt_count}`}
     {seconds !== null && ` · ${seconds > 0 ? `Retry in ${Math.ceil(seconds / 60)}m` : "Retry ready"}`}
   </div>;
+}
+
+function confirmRemoval(items: QueueItem[]) {
+  const activeTorrents = items.filter((item) => item.kind === "torrent" && item.status !== "needs_attention");
+  if (!activeTorrents.length) return true;
+  const target = items.length === 1 ? items[0].title || items[0].series_title : `${items.length} downloads`;
+  return window.confirm(`Remove ${target}? This also asks the torrent client to delete the downloaded data for ${activeTorrents.length} active torrent(s).`);
 }
 
 function Queue() {
@@ -38,7 +34,10 @@ function Queue() {
 
   const remove = useMutation({
     mutationFn: (id: number) => api.del(`/queue/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["queue"] }),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+      queryClient.invalidateQueries({ queryKey: ["history"] });
+    },
   });
 
   const resolve = useMutation({
@@ -65,7 +64,7 @@ function Queue() {
   if (!data || data.length === 0)
     return <EmptyState icon={<Icon name="activity" size={44} />} title="Queue is empty" hint="Grabbed releases will appear here." />;
 
-  const selectedVisible = data.filter((item) => selected.has(item.id)).map((item) => item.id);
+  const selectedVisible = data.filter((item) => selected.has(item.id));
   const allSelected = selectedVisible.length === data.length;
 
   const toggle = (id: number) => {
@@ -91,7 +90,9 @@ function Queue() {
         <button
           className="btn danger"
           disabled={selectedVisible.length === 0 || removeSelected.isPending}
-          onClick={() => removeSelected.mutate(selectedVisible)}
+          onClick={() => {
+            if (confirmRemoval(selectedVisible)) removeSelected.mutate(selectedVisible.map((item) => item.id));
+          }}
         >
           {removeSelected.isPending ? "Removing..." : "Remove selected"}
         </button>
@@ -153,7 +154,7 @@ function Queue() {
                   title="Remove"
                   aria-label={`Remove ${item.title || item.series_title}`}
                   disabled={remove.isPending}
-                  onClick={() => remove.mutate(item.id)}
+                  onClick={() => { if (confirmRemoval([item])) remove.mutate(item.id); }}
                 >
                   X
                 </button>
@@ -242,6 +243,65 @@ function FailedDownloads() {
   );
 }
 
+const schedules = {
+  monitor: ["Series monitor", "Refreshes metadata when due, scans folders and searches for missing monitored issues."],
+  direct_queue: ["Direct downloads", "Processes queued downloads and retries one release at a time."],
+  torrent_sync: ["Torrent sync", "Checks enabled clients and imports completed transfers."],
+  quarantine_cleanup: ["Quarantine cleanup", "Deletes inactive downloads after the retention period in Sources."],
+};
+
+type ScheduledTask = {
+  id: keyof typeof schedules;
+  running: boolean;
+  interval_seconds: number;
+  next_run_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  outcome: string;
+  detail: string;
+};
+
+function interval(seconds: number) {
+  if (seconds % 3600 === 0) return seconds === 3600 ? "Hourly" : `Every ${seconds / 3600} hours`;
+  if (seconds % 60 === 0) return `Every ${seconds / 60} min`;
+  return `Every ${seconds} sec`;
+}
+
+function Schedule() {
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ["schedule"],
+    queryFn: () => api.get<ScheduledTask[]>("/system/schedule"),
+    refetchInterval: 5000,
+  });
+  if (isLoading) return <Spinner />;
+  if (isError) return <QueryError error={error} retry={() => refetch()} />;
+  return (
+    <section className="schedule" aria-labelledby="schedule-title">
+      <h2 id="schedule-title">Scheduled tasks</h2>
+      <p>Latest checks since startup. Individual downloads appear in Queue, Failed and History. <Link to="/settings#automation">Automation settings</Link></p>
+      {!data?.length ? <div role="alert">Scheduler is offline.</div> :
+        <DataTable className="schedule-table">
+          <thead><tr><th>Task</th><th>Schedule</th><th>Last check</th><th>Next check</th></tr></thead>
+          <tbody>{data.map((task) => {
+            const [title, description] = schedules[task.id] ?? [task.id, ""];
+            const status = task.running ? "running" : task.outcome;
+            const time = task.running ? task.started_at : task.finished_at;
+            return <tr key={task.id}>
+              <td><strong>{title}</strong><div className="schedule-note">{description}</div></td>
+              <td>{interval(task.interval_seconds)}</td>
+              <td>
+                {status && <span className={`pill ${statusPill[status] ?? "gray"}`}>{status}</span>}{" "}
+                {time ? new Date(time).toLocaleString() : "No checks yet"}
+                {task.detail && <div className="schedule-note">{task.detail}</div>}
+              </td>
+              <td>{task.next_run_at ? new Date(task.next_run_at).toLocaleString() : <span className="pill gray">Paused</span>}</td>
+            </tr>;
+          })}</tbody>
+        </DataTable>}
+    </section>
+  );
+}
+
 function Jobs() {
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["jobs"],
@@ -253,10 +313,11 @@ function Jobs() {
   if (!data?.length) return <EmptyState icon={<Icon name="settings" size={44} />} title="No background jobs yet" />;
   return (
     <DataTable className="jobs-table">
-      <thead><tr><th>Job</th><th>Series</th><th>Status</th><th>Phase</th><th>Progress</th><th>Detail</th></tr></thead>
+      <thead><tr><th>Job</th><th>Series</th><th>Requested</th><th>Status</th><th>Phase</th><th>Progress</th><th>Detail</th></tr></thead>
       <tbody>{data.map((job) => (
         <tr key={job.id}>
-          <td>{job.kind.replaceAll("_", " ")}</td><td>{job.series_title || "—"}</td>
+          <td>{job.kind.replaceAll("_", " ")}</td><td>{job.series_id ? <Link to={`/series/${job.series_id}`}>{job.series_title}</Link> : "—"}</td>
+          <td>{new Date(job.created_at).toLocaleString()}</td>
           <td><span className={`pill ${statusPill[job.status] ?? "gray"}`}>{job.status}</span></td>
           <td>{job.phase}</td><td>{Math.round(job.progress * 100)}%</td>
           <td style={{ color: job.error ? "var(--danger)" : "var(--text-dim)" }}>{job.error || job.detail || "—"}</td>
@@ -267,7 +328,10 @@ function Jobs() {
 }
 
 export default function Activity() {
-  const [tab, setTab] = useState<"queue" | "failed" | "jobs" | "history">("queue");
+  const [params, setParams] = useSearchParams();
+  const selected = params.get("tab");
+  const tab = selected === "failed" || selected === "jobs" || selected === "history" ? selected : "queue";
+  const setTab = (tab: string) => setParams(tab === "queue" ? {} : { tab });
   return (
     <>
       <Toolbar title="Activity">
@@ -294,7 +358,7 @@ export default function Activity() {
         </button>
       </Toolbar>
       <div className="content">
-        {tab === "queue" ? <Queue /> : tab === "failed" ? <FailedDownloads /> : tab === "jobs" ? <Jobs /> : <History />}
+        {tab === "queue" ? <Queue /> : tab === "failed" ? <FailedDownloads /> : tab === "jobs" ? <><Schedule /><h2 className="jobs-heading">Recent jobs</h2><Jobs /></> : <History />}
       </div>
     </>
   );
