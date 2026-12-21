@@ -5,10 +5,16 @@ async function press(control: Locator) {
   else await control.click();
 }
 
+async function fileAction(page: Page, name: string) {
+  const files = page.getByRole("button", { name: "Files", exact: true });
+  await press(await files.isVisible() ? files : page.getByRole("button", { name: "More", exact: true }));
+  await press(page.getByRole("button", { name, exact: true }));
+}
+
 async function fitsScreen(page: Page) {
   if (await page.locator(".modal").count()) await expect(page.locator(".modal").last()).toHaveCSS("transform", "none");
   const overflow = await page.evaluate(() => {
-    const targets = [document.documentElement, document.body, ...document.querySelectorAll<HTMLElement>(".content, .toolbar:not(.series-toolbar), .modal-body, .table-region")];
+    const targets = [document.documentElement, document.body, ...document.querySelectorAll<HTMLElement>(".content, .toolbar, .modal-body, .table-region")];
     return targets.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => ({ element: el.className || el.tagName, width: el.clientWidth, scroll: el.scrollWidth }));
   });
   expect(overflow).toEqual([]);
@@ -44,8 +50,9 @@ test("series actions, issue search and management dialogs fit", async ({ page })
     expect(title!.x).toBeGreaterThanOrEqual(cover!.x + cover!.width);
     expect(await page.locator(".series-header").evaluate((el) => getComputedStyle(el).display)).toBe("grid");
   }
-  for (const label of ["Files", "Rename", "Clean up", "Search Releases"]) {
-    await press(page.getByRole("button", { name: label, exact: true }));
+  for (const label of ["Browse files", "Rename files", "Clean up", "Search releases"]) {
+    if (label === "Search releases") await press(page.getByRole("button", { name: label }));
+    else await fileAction(page, label);
     await expect(page.getByRole("dialog")).toBeVisible();
     await expect(page.locator(".modal-body .spinner")).toHaveCount(0);
     await fitsScreen(page);
@@ -106,7 +113,7 @@ test("safe areas and a shorter viewport keep controls clear", async ({ page }) =
   expect(await page.locator(".toolbar").evaluate((el) => parseFloat(getComputedStyle(el).paddingTop))).toBeGreaterThanOrEqual(47);
   expect(await page.locator(".sidebar").evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom))).toBe(34);
   await page.setViewportSize({ width: page.viewportSize()!.width, height: 360 });
-  await press(page.getByRole("button", { name: "Files", exact: true }));
+  await fileAction(page, "Browse files");
   await expect(page.getByRole("dialog")).toBeVisible();
   await fitsScreen(page);
   const dialog = await page.getByRole("dialog").boundingBox();
@@ -121,6 +128,7 @@ test("Mangarr-style sheets and automation keep the series page compact", async (
   await page.goto("/series/1");
   await expect(page.locator(".issue-table")).toBeVisible();
   await expect(page.getByLabel("Automatic grabs")).toHaveCount(0);
+  await press(page.getByRole("button", { name: "More", exact: true }));
   await press(page.getByRole("button", { name: "Automation", exact: true }));
   const dialog = page.getByRole("dialog", { name: /Series automation/ });
   await expect(dialog).toBeVisible();
@@ -139,4 +147,54 @@ test("Mangarr-style sheets and automation keep the series page compact", async (
   }
   await press(page.getByRole("button", { name: "Close dialog" }));
   await expect(dialog).toHaveCount(0);
+});
+
+
+test("series actions stay on one row and dismiss without removing the series", async ({ page }) => {
+  await page.goto("/series/1");
+  const toolbar = page.locator(".series-toolbar");
+  await expect(toolbar).toBeVisible();
+  await fitsScreen(page);
+  const more = toolbar.getByRole("button", { name: "More", exact: true });
+  const search = toolbar.getByRole("button", { name: "Search missing" });
+  const releases = toolbar.getByRole("button", { name: "Search releases" });
+  const y = (await more.boundingBox())!.y;
+  for (const button of [search, releases]) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+    expect((await button.boundingBox())!.y).toBeCloseTo(y, 0);
+  }
+  await press(more);
+  await expect(page.getByRole("button", { name: "Remove series" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(more).toBeFocused();
+  await press(page.getByRole("button", { name: "Folders", exact: true }));
+  await expect(page.getByText("+ Add folder")).toBeVisible();
+  await fitsScreen(page);
+  await page.getByLabel("Filter issues").selectOption("downloaded");
+  await expect(page.getByText("No issues match this filter.")).toBeVisible();
+  await page.getByLabel("Filter issues").selectOption("all");
+  await expect(page.locator(".issue-table")).toBeVisible();
+});
+
+test("tablet keeps both menus visible and combines them on rotation to phone width", async ({ page }) => {
+  test.skip(test.info().project.name !== "iphone-webkit", "Touch WebKit layout");
+  await page.setViewportSize({ width: 744, height: 1133 });
+  await page.goto("/series/1");
+  const files = page.getByRole("button", { name: "Files", exact: true });
+  const more = page.getByRole("button", { name: "More", exact: true });
+  await expect(files).toBeVisible();
+  await fitsScreen(page);
+  expect((await files.boundingBox())!.y).toBe((await more.boundingBox())!.y);
+  await press(files);
+  await expect(page.getByRole("button", { name: "Scan disk" })).toBeVisible();
+  await press(more);
+  await expect(page.getByRole("button", { name: "Scan disk" })).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(files).toHaveCount(0);
+  await press(more);
+  const sheet = page.getByRole("dialog", { name: "Series actions" });
+  await expect(sheet.getByRole("button", { name: "Scan disk" })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Refresh metadata" })).toBeVisible();
+  await fitsScreen(page);
 });

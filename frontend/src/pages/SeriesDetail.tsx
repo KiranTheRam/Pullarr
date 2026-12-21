@@ -29,6 +29,7 @@ import {
   RenameModal,
   SourcesModal,
 } from "../components/LibraryTools";
+import SeriesActions from "../components/SeriesActions";
 import SeriesMonitoring from "../components/SeriesMonitoring";
 
 type SeriesLocationState = {
@@ -350,6 +351,7 @@ export default function SeriesDetail() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const toggleReveal = (k: string) => setRevealed((r) => ({ ...r, [k]: !r[k] }));
+  const [showFolders, setShowFolders] = useState(false);
   const [showRename, setShowRename] = useState(false);
   const [showFiles, setShowFiles] = useState(() => new URLSearchParams(location.search).get("files") === "1");
   const [showSources, setShowSources] = useState(false);
@@ -486,6 +488,9 @@ export default function SeriesDetail() {
     ? groupByVolume(series.issues)
     : [{ volume: null, issues: [...series.issues].sort((a, b) => b.number - a.number) }];
 
+  const anyCollapsed = groups.some(group => collapsed[group.volume ?? "none"]);
+  const allCollapsed = groups.every(group => collapsed[group.volume ?? "none"]);
+
   // how many issues share each file — a file used by >1 issue is a
   // whole-volume archive (those issues have no individual file of their own)
   const fileCounts: Record<string, number> = {};
@@ -595,85 +600,50 @@ export default function SeriesDetail() {
   return (
     <>
       <Toolbar className="series-toolbar">
+        <Link className="series-back" to="/" aria-label="Back to library">
+          <Icon name="arrow-left" /> <span>Library</span>
+        </Link>
         <button
-          className="btn"
-          title="Refresh metadata, source links, issues, and library state"
-          onClick={() => refresh.mutate()}
-          disabled={refresh.isPending}
-        >
-          <Icon name="refresh" /> Refresh
-        </button>
-        <button
-          className="btn"
-          title="Scan this series' folders and match files on disk"
-          onClick={() => scan.mutate()}
-          disabled={scan.isPending}
-        >
-          {scan.isPending ? "Scanning…" : <><Icon name="scan" /> Scan Disk</>}
-        </button>
-        <button
-          className="btn"
-          title="Browse detected files and manually map unmatched files (e.g. a TPB to an issue range)"
-          onClick={() => setShowFiles(true)}
-        >
-          <Icon name="files" /> Files
-        </button>
-        <button
-          className="btn"
-          title="Preview and apply the configured file naming pattern"
-          onClick={() => setShowRename(true)}
-        >
-          <Icon name="rename" /> Rename
-        </button>
-        <button
-          className="btn"
-          title="Find duplicate or orphaned files that can be cleaned up"
-          onClick={() => setShowCleanup(true)}
-        >
-          <Icon name="cleanup" /> Clean up
-        </button>
-        <button
-          className="btn"
+          className="btn primary"
           title="Search sources now and grab every missing released issue, regardless of monitoring"
           onClick={() => searchMissing.mutate()}
           disabled={searchMissing.isPending}
         >
-          <Icon name="search-missing" /> Search Missing
+          <Icon name="search-missing" /> Search missing
         </button>
         <button
-          className="btn"
-          title="Search enabled sources for releases of this series"
+          className="btn search-releases"
+          aria-label="Search releases"
+          title="Browse releases from enabled sources"
           onClick={() => setSearch({ title: `${series.title} (all releases)` })}
         >
-          <Icon name="search" /> Search Releases
+          <Icon name="search" /> <span><span>Search </span>releases</span>
         </button>
-        <button className="btn" onClick={() => setShowAutomation(true)}>
-          <Icon name="settings" /> Automation
-        </button>
-        <button
-          className="btn"
-          title={
-            series.monitored
-              ? "Stop automatically grabbing new issues"
-              : "Automatically grab new issues"
-          }
-          onClick={() => toggleMonitor.mutate()}
-          disabled={toggleMonitor.isPending}
-        >
-          <Icon name={series.monitored ? "bookmark" : "bookmark-off"} /> {series.monitored ? "Monitored" : "Unmonitored"}
-        </button>
-        <button
-          className="btn danger"
-          title="Remove this series from Pullarr without deleting files"
-          aria-label="Remove series"
-          disabled={deleteSeries.isPending}
-          onClick={() => {
-            if (confirm(`Remove "${series.title}" from library? Files on disk are kept.`))
-              deleteSeries.mutate();
-          }}
-        >
-          <Icon name="close" />
-        </button>
+        <SeriesActions
+          key={seriesId}
+          files={[
+            { label: "Browse files", icon: "files", run: () => setShowFiles(true),
+              hint: "Browse detected files and manually match them to issues" },
+            { label: scan.isPending ? "Scanning…" : "Scan disk", icon: "scan",
+              disabled: scan.isPending, run: () => scan.mutate(),
+              hint: "Scan this series’ folders and match files on disk" },
+            { label: "Rename files", icon: "rename", run: () => setShowRename(true),
+              hint: "Preview and apply the configured file naming pattern" },
+            { label: "Clean up", icon: "cleanup", run: () => setShowCleanup(true),
+              hint: "Find duplicate or orphaned files" },
+          ]}
+          series={[
+            { label: "Refresh metadata", icon: "refresh", disabled: refresh.isPending,
+              run: () => refresh.mutate(), hint: "Refresh metadata, source links, issues, and library state" },
+            { label: "Automation", icon: "settings", run: () => setShowAutomation(true) },
+            { label: "Remove series", icon: "close", disabled: deleteSeries.isPending,
+              hint: "Remove this series from Pullarr without deleting files",
+              run: () => {
+                if (confirm(`Remove "${series.title}" from library? Files on disk are kept.`))
+                  deleteSeries.mutate();
+              } },
+          ]}
+        />
       </Toolbar>
       <div className="content">
         {grabNotice?.seriesId === seriesId && (
@@ -761,25 +731,28 @@ export default function SeriesDetail() {
               </h2>
               <div className="series-meta">
                 <span className={`pill ${statusPill[series.status] ?? "gray"}`}>{series.status}</span>
-                <span>
-                  {series.downloaded_count} / {series.issue_count} issues
-                </span>
                 {series.publisher && <span>{series.publisher}</span>}
+                <span>{series.downloaded_count} of {series.issue_count} issues</span>
                 {series.metron_id && <span className="tag">Metron enriched</span>}
               </div>
+              <button
+                className="btn series-monitor"
+                aria-pressed={series.monitored}
+                title={series.monitored ? "Stop automatically grabbing new issues" : "Automatically grab new issues"}
+                onClick={() => toggleMonitor.mutate()}
+                disabled={toggleMonitor.isPending}
+              >
+                <Icon name={series.monitored ? "bookmark" : "bookmark-off"} />
+                {series.monitored ? "Monitored" : "Unmonitored"}
+              </button>
             </div>
-            <div style={{ marginBottom: 10 }}>
-              {series.genres
-                .split(",")
-                .filter(Boolean)
-                .map((g) => (
-                  <span className="tag" key={g}>
-                    {g}
-                  </span>
-                ))}
-            </div>
+            {series.genres && <div className="series-genres">
+              {series.genres.split(",").filter(Boolean).map((genre) => (
+                <span className="tag" key={genre}>{genre}</span>
+              ))}
+            </div>}
             <SeriesDescription description={series.description} />
-            <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <div className="series-links">
               {series.source_links.map((sl) => (
                 <span className="tag" key={sl.id} title={sl.external_title}>
                   <Icon name="link" /> {sl.source_name}
@@ -788,26 +761,42 @@ export default function SeriesDetail() {
               <button className="btn sm" onClick={() => setShowSources(true)}>
                 {series.source_links.length ? "Edit sources" : "Add sources"}
               </button>
+              <button className="btn sm" aria-expanded={showFolders} onClick={() => setShowFolders(!showFolders)}>
+                <Icon name="folder" size={16} /> Folders
+              </button>
             </div>
-            <FoldersPanel seriesId={seriesId} onChanged={invalidate} />
+            {showFolders && <FoldersPanel seriesId={seriesId} onChanged={invalidate} />}
           </div>
         </div>
 
         {series.issues.length > 0 && (
           <div className="table-actions issue-filters">
-            {(["all", "missing", "downloaded", "monitored"] as const).map((value) => (
-              <button key={value} className={`btn sm${issueFilter === value ? " primary" : ""}`} onClick={() => setIssueFilter(value)}>
-                {value[0].toUpperCase() + value.slice(1)}
-              </button>
-            ))}
-            <button className="btn sm" onClick={() => setCollapsed(Object.fromEntries(groups.map((group) => [group.volume === null ? "none" : String(group.volume), true])))}>Collapse all</button>
-            <button className="btn sm" onClick={() => setCollapsed({})}>Expand all</button>
+            <h3>Issues</h3>
+            <span>{series.issue_count - series.downloaded_count} missing</span>
+            <select
+              aria-label="Filter issues"
+              value={issueFilter}
+              onChange={(event) => setIssueFilter(event.target.value as typeof issueFilter)}
+            >
+              <option value="all">All issues</option>
+              <option value="missing">Missing</option>
+              <option value="downloaded">Downloaded</option>
+              <option value="monitored">Monitored</option>
+            </select>
+            {hasVolumes && !allCollapsed && (
+              <button className="btn" onClick={() => setCollapsed(Object.fromEntries(
+                groups.map(group => [group.volume ?? "none", true]),
+              ))}>Collapse all</button>
+            )}
+            {hasVolumes && anyCollapsed && (
+              <button className="btn" onClick={() => setCollapsed({})}>Expand all</button>
+            )}
           </div>
         )}
 
         {series.issues.length === 0 ? (
           <p style={{ color: "var(--text-dim)" }}>
-            No issues found yet — sources may still be syncing. Use Refresh to retry.
+            No issues found yet — sources may still be syncing. Use More → Refresh metadata to retry.
           </p>
         ) : !hasVolumes ? (
           issueRows(groups[0].issues)

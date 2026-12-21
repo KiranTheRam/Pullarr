@@ -30,18 +30,12 @@
   input, select, textarea { font-size: 16px; }
   .btn { min-height: 36px; }
   .btn.sm { min-height: 30px; }
-  /* Touch hides scrollbars, so a scrolling action bar hides its last
-     actions with no hint; wrap them onto a second row instead. */
-  .series-toolbar {
-    height: auto;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    overflow-x: visible;
-    gap: 8px;
-    padding-top: calc(10px + var(--safe-top));
-    padding-bottom: 10px;
-  }
-  .series-toolbar .btn { flex: 0 0 auto; white-space: nowrap; }
+  .series-toolbar > .btn, .series-action-menu > .btn, .series-monitor.btn { min-height: 44px; }
+}
+
+@container series-bar (max-width: 715px) {
+  .series-back span { display: none; }
+  .series-toolbar > .btn, .series-action-menu > .btn { padding-inline: 10px; }
 }
 
 /* Mangarr's mobile design: compact cover/title, action rail, purpose-specific
@@ -121,15 +115,28 @@
   .library-toolbar .library-filters input { order: 5; width: 100%; }
   .library-toolbar .library-filters select { order: 6; flex: 1 1 0; min-width: 0; }
 
-  /* Only the action rail scrolls horizontally; the page stays within the viewport. */
   .series-toolbar {
     flex-wrap: nowrap;
-    justify-content: flex-start;
-    overflow-x: auto;
-    scrollbar-width: none;
+    gap: 7px;
+    padding-inline: max(12px, var(--safe-left)) max(12px, var(--safe-right));
   }
-  .series-toolbar .btn { flex: 0 0 auto; white-space: nowrap; }
-  .series-toolbar > :first-child { margin-left: 0; }
+  .series-back, .search-releases > span > span { display: none; }
+  .search-releases > span::first-letter { text-transform: uppercase; }
+  .series-toolbar > .btn { flex: 1 1 auto; }
+  .series-toolbar > .btn, .series-action-menu > .btn {
+    min-height: 44px;
+    padding-inline: 10px;
+    gap: 6px;
+  }
+  .series-action-list button { min-height: 46px; font-size: 15px; }
+  @container series-bar (max-width: 365px) {
+    .search-releases svg, .series-action-menu > .btn svg { display: none; }
+    .series-toolbar > .btn, .series-action-menu > .btn { padding-inline: 7px; }
+  }
+  @container series-bar (max-width: 285px) {
+    .series-toolbar > .primary svg { display: none; }
+    .series-toolbar > .btn, .series-action-menu > .btn { padding-inline: 2px; font-size: 12px; }
+  }
   .content {
     padding: 14px max(14px, var(--safe-right)) 24px max(14px, var(--safe-left));
     overscroll-behavior: contain;
@@ -158,8 +165,11 @@
   .series-info > * { position: relative; grid-column: 1 / -1; min-width: 0; }
   .series-info > .series-title-block { grid-column: 2; grid-row: 1; align-self: center; }
   .series-header:not(:has(img.cover)) .series-title-block { grid-column: 1; }
-  .series-header h2 { font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; }
-  .series-meta { gap: 8px 12px; margin-bottom: 0; }
+  .series-title-block, .series-genres, .series-links, .series-info > .folders-panel { margin: 0; }
+  .series-monitor.btn { min-height: 44px; }
+  .series-links .btn.sm { min-height: 36px; }
+  .series-header h2 { font-size: 21px; line-height: 1.3; overflow-wrap: anywhere; }
+  .series-meta { gap: 6px 8px; font-size: 12px; }
   .series-desc { font-size: 13px; }
   .series-desc.collapsed { -webkit-line-clamp: 5; }
   .series-desc-toggle { min-height: 32px; }
