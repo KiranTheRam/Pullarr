@@ -692,6 +692,20 @@ export default function Settings() {
               Where downloads land before import. Empty = &lt;data dir&gt;/ddl.
             </span>
           </div>
+          <div className="form-row">
+            <label htmlFor="quarantine_retention_days">Quarantine retention (days)</label>
+            <input
+              id="quarantine_retention_days"
+              type="number" min="0" max="365" step="1"
+              aria-describedby="quarantine-hint"
+              value={form.quarantine_retention_days ?? "2"}
+              onChange={set("quarantine_retention_days")}
+            />
+            <span id="quarantine-hint" style={{ color: "var(--text-dim)", fontSize: 13 }}>
+              Pullarr checks hourly and deletes inactive quarantined downloads after this many days.
+              The default is 2 days. Set to 0 to keep files indefinitely.
+            </span>
+          </div>
         </div>
 
         <TorznabSettings form={form} setForm={setForm} />

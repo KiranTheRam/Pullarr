@@ -311,3 +311,18 @@ test("Transmission can be tested and selected for new torrent grabs", async () =
     ...saved, transmission_enabled: "true", torrent_download_client: "transmission",
   }));
 });
+
+test("quarantine defaults to two days and allows disabling expiry", async () => {
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {} : []);
+  vi.mocked(api.put).mockImplementation(async (_, body) => body);
+  mount(<Settings />);
+  const user = userEvent.setup();
+  const days = await screen.findByRole("spinbutton", { name: "Quarantine retention (days)" });
+  expect((days as HTMLInputElement).value).toBe("2");
+  await user.clear(days);
+  await user.type(days, "0");
+  await user.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/settings", expect.objectContaining({
+    quarantine_retention_days: "0",
+  })));
+});

@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from .. import kavita, notifications
-from ..config import config
 from ..db import session_scope
 from ..download.coordination import importing_download, _importing_downloads
 from ..download.ddl import DownloadCancelled, download_release
@@ -42,6 +41,7 @@ from ..models import (
     SeriesStatus,
 )
 from ..monitoring import issue_wanted, resolve_initial_future
+from .quarantine import QUARANTINE_PATH_PREFIX, quarantine_payload, staging_dir
 from .service import update_job
 from ..sources import registry
 from ..sources.base import SourceRelease
@@ -679,21 +679,6 @@ async def enqueue_torrent(
 
 # ------------------------------------------------------------ DDL downloads
 
-def _staging_dir(values: dict[str, str]) -> Path:
-    configured = values.get("ddl_directory", "").strip()
-    return Path(configured) if configured else (config.data_dir / "ddl")
-
-
-def _quarantine_payload(payload_dir: Path, values: dict[str, str], download_id: int) -> Path:
-    quarantine = _staging_dir(values) / "quarantine"
-    quarantine.mkdir(parents=True, exist_ok=True)
-    target = quarantine / f"download-{download_id}"
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
-    shutil.move(str(payload_dir), target)
-    return target
-
-
 def _download_error_code(exc: Exception) -> str:
     causes = list(error_chain(exc))
     # Local failures take precedence over the transfer they interrupted.
@@ -909,7 +894,7 @@ async def _run_direct_attempt(
     payload_dir: Path | None = None
     try:
         payload_dir = await download_release(
-            source, dl.payload, _staging_dir(values),
+            source, dl.payload, staging_dir(values),
             progress_cb=on_progress, cancel_cb=should_cancel,
         )
         # Hold through all later awaits, cleanup and completion bookkeeping.
@@ -948,9 +933,9 @@ async def _run_direct_attempt(
         code = _download_error_code(exc)
         if payload_dir is not None and code in {"import_collision", "invalid_archive"}:
             try:
-                kept = _quarantine_payload(payload_dir, values, dl.id)
+                kept = await run_in_threadpool(quarantine_payload, payload_dir, values, dl.id)
                 payload_dir = None
-                exc = RuntimeError(f"{exc}; downloaded payload kept at {kept}")
+                exc = RuntimeError(f"{exc}{QUARANTINE_PATH_PREFIX}{kept}")
             except OSError as quarantine_error:
                 log.warning("could not quarantine failed payload: %s", quarantine_error)
         await _record_direct_failure(session, dl, series, issue, exc, values)

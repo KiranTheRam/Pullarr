@@ -194,9 +194,10 @@ recreated.
    per-issue searches, a few per pass.
 3. A grab resolves the post's *DOWNLOAD NOW* main-server link, streams the
    file to a staging directory, then imports it: filename-matched to issues,
-   renamed to convention, `ComicInfo.xml` injected (CBZ only). Packs import
-   every file they contain; single-issue grabs that can't be filename-matched
-   are trusted to be the grabbed issue.
+   renamed to convention, `ComicInfo.xml` injected (CBZ only). For packs with
+   multiple matches, Pullarr keeps existing library copies and imports the
+   missing issues. A single-issue grab with no filename match can still be
+   matched to the requested issue.
 
 ## Local development
 
@@ -258,8 +259,12 @@ FastAPI app serves when present.
 Pullarr can be installed from Safari's **Add to Home Screen** or a compatible
 browser's install menu. Phone layouts use bottom navigation, wrapping controls,
 compact list cards, and bottom-sheet dialogs following Mangarr's mobile design.
-Series monitoring and torrent query settings are in **Automation**; folder import
-is on **Add New**. The series action strip scrolls independently of the page.
+On a series page, **Search missing** queues releases automatically. **Search releases**
+(**Releases** on phones) lets you choose. Open **Files** for browsing, scanning,
+renaming and cleanup. Phones group these tools under **More**. Use the bookmark
+beside the title to toggle monitoring, **More → Automation** to change monitoring
+rules and torrent queries, and **Folders** to manage series paths. Folder import
+is on **Add New**.
 Use HTTPS for service-worker support (localhost also
 works for development). The production build provides a reconnect screen if a
 navigation fails; it caches only that screen, never library data, API responses,
@@ -302,7 +307,20 @@ with an explanation and a Retry action. Existing library files are preserved;
 retry handles identical files as duplicates. Staged leftovers from an interrupted
 process are retained rather than deleting potentially recoverable data.
 
-**Block release** excludes that release only; alternatives remain eligible.
+If a direct download fails during import because of a collision or an invalid
+archive, **Activity → Failed** shows the path of any saved copy. **Retry** starts
+a fresh download. The saved copy lives in `quarantine/download-<id>` under the
+configured DDL staging directory (by default `/config/ddl` in Docker).
+
+**Settings → Sources → Quarantine retention (days)** defaults to **2**. Set it
+to **0** to disable automatic expiry, or choose 1–365 days. Pullarr checks hourly
+and skips active downloads. The retention period starts when a pack enters
+quarantine or when its files were last modified, whichever is later. The rule
+also applies to older packs identified by the saved path in Activity. Expiry
+keeps the failure record and leaves the library alone. A new quarantine for
+the same download ID replaces the previous copy.
+
+**Block release** excludes that release only. Alternatives remain eligible.
 For **needs attention** items, use **Map files** to associate downloaded files with
 issues, then **Mark resolved** to acknowledge the repair without downloading again.
 Resolving an item does not itself mark any issues as downloaded.
