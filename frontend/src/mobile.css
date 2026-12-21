@@ -1,6 +1,52 @@
+/* Responsive tiers:
+   - phones (≤700px wide, or a touch screen under 500px tall, i.e. a phone
+     in landscape): Mangarr's mobile design below;
+   - tablets in portrait (701–1023px: iPad mini through iPad Pro 11"): the
+     desktop layout with an icon rail so content keeps its width;
+   - ≥1024px (those iPads in landscape, 12.9"/13" iPads, desktops): desktop.
+   Safe-area insets are handled for every tier in index.css. */
+
+@media (min-width: 701px) and (max-width: 1023px) and (min-height: 501px) {
+  :root { --sidebar-width: 68px; }
+  .sidebar-logo { justify-content: center; padding-inline: 0; }
+  /* Labels stay available to assistive tech and as hover titles. */
+  .sidebar .logo-text, .sidebar .nav-label, .sidebar .shortcut {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .nav-item { position: relative; justify-content: center; gap: 0; padding: 13px 0; }
+  .nav-item .icon { width: auto; }
+  .nav-badge { position: absolute; top: 5px; right: 9px; margin: 0; padding: 0 5px; font-size: 10px; line-height: 15px; }
+  .sidebar-footer { padding: 10px 2px; text-align: center; font-size: 10px; overflow-wrap: anywhere; }
+}
+
+/* Touch tablets keep the desktop look with finger-sized controls; 16px
+   inputs stop iPadOS zooming the page on focus. */
+@media (pointer: coarse) and (min-width: 701px) {
+  input, select, textarea { font-size: 16px; }
+  .btn { min-height: 36px; }
+  .btn.sm { min-height: 30px; }
+  /* Touch hides scrollbars, so a scrolling action bar hides its last
+     actions with no hint; wrap them onto a second row instead. */
+  .series-toolbar {
+    height: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    overflow-x: visible;
+    gap: 8px;
+    padding-top: calc(10px + var(--safe-top));
+    padding-bottom: 10px;
+  }
+  .series-toolbar .btn { flex: 0 0 auto; white-space: nowrap; }
+}
+
 /* Mangarr's mobile design: compact cover/title, action rail, purpose-specific
    list cards and bottom sheets. Keep phone rules together, after desktop CSS. */
-@media (max-width: 1024px) {
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   :root { --bottom-nav-height: 56px; color-scheme: dark; }
   .app { height: 100dvh; }
   body { overscroll-behavior: none; }
@@ -22,8 +68,8 @@
     z-index: 50;
     width: auto;
     min-width: 0;
-    height: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
-    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    height: calc(var(--bottom-nav-height) + var(--safe-bottom));
+    padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
     flex-direction: row;
     border-right: 0;
     border-top: 1px solid var(--border);
@@ -59,7 +105,7 @@
     background: var(--accent);
   }
   .nav-badge { position: absolute; top: 3px; left: calc(50% + 4px); margin: 0; padding: 0 6px; font-size: 10px; line-height: 16px; }
-  .main { padding-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px)); }
+  .main { padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom)); }
 
   .toolbar {
     height: auto;
@@ -67,9 +113,9 @@
     flex: 0 0 auto;
     flex-wrap: wrap;
     gap: 8px;
-    padding: calc(8px + env(safe-area-inset-top, 0px))
-      max(14px, env(safe-area-inset-right, 0px)) 8px
-      max(14px, env(safe-area-inset-left, 0px));
+    padding: calc(8px + var(--safe-top))
+      max(14px, var(--safe-right)) 8px
+      max(14px, var(--safe-left));
   }
   .toolbar h1 { font-size: 17px; min-width: 0; overflow-wrap: anywhere; }
   .library-toolbar .library-filters input { order: 5; width: 100%; }
@@ -85,7 +131,7 @@
   .series-toolbar .btn { flex: 0 0 auto; white-space: nowrap; }
   .series-toolbar > :first-child { margin-left: 0; }
   .content {
-    padding: 14px max(14px, env(safe-area-inset-right, 0px)) 24px max(14px, env(safe-area-inset-left, 0px));
+    padding: 14px max(14px, var(--safe-right)) 24px max(14px, var(--safe-left));
     overscroll-behavior: contain;
     scroll-padding-block: 16px;
   }
@@ -185,18 +231,18 @@
   /* Bottom sheets follow Mangarr's shape, spacing and slide-in transition. */
   .modal-backdrop {
     align-items: flex-end;
-    padding: max(12px, env(safe-area-inset-top, 0px)) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+    padding: max(12px, var(--safe-top)) var(--safe-right) 0 var(--safe-left);
   }
   .modal { width: 100%; max-height: min(92dvh, 100%); min-height: 0; border-width: 1px 0 0; border-radius: 14px 14px 0 0; animation: sheet-up 0.22s ease; }
   .modal-header { position: relative; padding: 18px 16px 12px; gap: 10px; flex-shrink: 0; overflow-wrap: anywhere; }
   .modal-header button { min-width: 36px; min-height: 36px; flex: 0 0 auto; }
   .modal-header::before { content: ""; position: absolute; top: 7px; left: 50%; transform: translateX(-50%); width: 40px; height: 4px; border-radius: 2px; background: var(--border); }
-  .modal-body { padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px)); min-height: 0; overscroll-behavior: contain; }
+  .modal-body { padding: 14px 16px calc(18px + var(--safe-bottom)); min-height: 0; overscroll-behavior: contain; }
   @keyframes sheet-up {
     from { transform: translateY(28px); opacity: 0.6; }
     to { transform: none; opacity: 1; }
   }
-  .palette-backdrop { padding-top: max(12px, env(safe-area-inset-top, 0px)); }
+  .palette-backdrop { padding-top: max(12px, var(--safe-top)); }
   .command-palette { max-height: 100%; }
 
   .form-row { flex-wrap: wrap; gap: 6px 10px; margin-bottom: 16px; }

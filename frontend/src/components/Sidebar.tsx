@@ -1,7 +1,7 @@
 import { Icon, type IconName } from "./Icon";
 import { NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { api, appVersion } from "../api/client";
+import { api, displayVersion } from "../api/client";
 import type { QueueItem } from "../api/types";
 
 const items = [
@@ -23,26 +23,27 @@ export default function Sidebar({ onGoTo }: { onGoTo: () => void }) {
   return (
     <div className="sidebar">
       <div className="sidebar-logo">
-        <img className="logo-mark" src="/pullarr-icon.svg" alt="" /> pullarr
+        <img className="logo-mark" src="/pullarr-icon.svg" alt="" /> <span className="logo-text">pullarr</span>
       </div>
       <nav>
-        <button className="nav-item go-to" onClick={onGoTo}><span className="icon"><Icon name="search" /></span> Go to… <span className="shortcut">⌘K</span></button>
+        <button className="nav-item go-to" onClick={onGoTo} title="Go to…"><span className="icon"><Icon name="search" /></span> <span className="nav-label">Go to…</span> <span className="shortcut">⌘K</span></button>
         {items.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
             end={item.to === "/"}
             className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
+            title={item.label}
           >
             <span className="icon"><Icon name={item.icon} /></span>
-            {item.label}
+            <span className="nav-label">{item.label}</span>
             {item.to === "/activity" && queue && queue.length > 0 && (
               <span className="nav-badge">{queue.length}</span>
             )}
           </NavLink>
         ))}
       </nav>
-      <div className="sidebar-footer">v{appVersion()}</div>
+      <div className="sidebar-footer">v{displayVersion()}</div>
     </div>
   );
 }

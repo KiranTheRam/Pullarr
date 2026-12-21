@@ -24,8 +24,10 @@ export async function initClient(): Promise<boolean> {
   return true;
 }
 
-export function appVersion(): string {
-  return version;
+/** The release number alone. Builds may carry PEP 440 local metadata
+ *  ("0.3.44+g<commit>", "0.3.0+local") that means nothing to a reader. */
+export function displayVersion(): string {
+  return version.split("+", 1)[0];
 }
 
 export function browserAuthMode() {

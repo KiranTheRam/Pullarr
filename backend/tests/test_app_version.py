@@ -70,4 +70,6 @@ def test_image_workflow_resolves_supported_refs(ref, tag, workflow_path, run_num
     if workflow_path.startswith(".github/") and ref == "refs/heads/main":
         prefix, patch = base.rsplit(".", 1)
         base = f"{prefix}.{int(patch) + run_number}"
-    assert result.stdout == (tag or f"{base}+g{sha}")
+    # The commit lives in the image's revision label, not the version shown to users.
+    assert result.stdout == (tag or base)
+    assert sha not in result.stdout
