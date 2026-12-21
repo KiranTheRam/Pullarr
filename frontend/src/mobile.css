@@ -30,8 +30,17 @@
   input, select, textarea { font-size: 16px; }
   .btn { min-height: 36px; }
   .btn.sm { min-height: 30px; }
-  .series-toolbar { scrollbar-width: none; }
-  .series-toolbar::-webkit-scrollbar { display: none; }
+  /* Touch hides scrollbars, so a scrolling action bar hides its last
+     actions with no hint; wrap them onto a second row instead. */
+  .series-toolbar {
+    height: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    overflow-x: visible;
+    gap: 8px;
+    padding-top: calc(10px + var(--safe-top));
+    padding-bottom: 10px;
+  }
   .series-toolbar .btn { flex: 0 0 auto; white-space: nowrap; }
 }
 
