@@ -46,14 +46,16 @@ from .service import update_job
 from ..sources import registry
 from ..sources.base import SourceRelease
 from ..util import (
+    collected_volume_span,
     error_chain,
+    is_collected_entry,
     is_transient_error,
     is_released,
     normalize_title,
     parse_issue_range,
     release_covers_issue,
     release_matches_edition,
-    strip_issue_suffix,
+    release_title_matches,
     standalone_issue_for_release,
 )
 
@@ -461,10 +463,14 @@ async def _refresh_series_full_impl(
             await update_job(session, job_id, phase="searching", progress=0.75)
             try:
                 # an explicit one-time search: hunt every missing issue now
+                search_notes: list[str] = []
                 queued_downloads = await grab_missing_issues(
                     session, series, values,
                     only_monitored=only_monitored, straggler_cap=None,
+                    notes=search_notes,
                 )
+                if not queued_downloads:
+                    warnings.extend(dict.fromkeys(search_notes))
             except Exception as exc:
                 warnings.append(f"Search: {exc}")
                 log.warning("search-time grab failed for series %d: %s", series_id, exc)
@@ -543,7 +549,7 @@ async def _load_series(session: AsyncSession, series_id: int) -> Series | None:
 # ------------------------------------------------------------------- grabs
 
 def _release_matches_series(release: SourceRelease, wanted_titles: set[str]) -> bool:
-    return normalize_title(strip_issue_suffix(release.title)) in wanted_titles
+    return release_title_matches(release.title, wanted_titles)
 
 
 async def find_release_for_issue(
@@ -1223,6 +1229,11 @@ def _download_covered_issue_ids(download: Download, issues: list[Issue]) -> set[
     if issue_range is not None:
         lo, hi = issue_range
         covered.update(issue.id for issue in issues if lo <= issue.number <= hi)
+    volume_span = collected_volume_span(download.title)
+    if volume_span is not None:
+        lo, hi = volume_span
+        covered.update(issue.id for issue in issues
+                       if is_collected_entry(issue) and lo <= issue.number <= hi)
     return covered
 
 
@@ -1230,6 +1241,7 @@ async def grab_missing_issues(
     session: AsyncSession, series: Series, values: dict[str, str],
     only_monitored: bool = True,
     straggler_cap: int | None = ISSUE_SEARCH_CAP,
+    notes: list[str] | None = None,
 ) -> int:
     """Queue missing released issues from linked DDL sources.
 
@@ -1242,13 +1254,23 @@ async def grab_missing_issues(
     `straggler_cap` bounds the targeted per-issue searches in one pass; the
     recurring monitor keeps the default so its hourly footprint stays small,
     while explicit one-time searches pass None to hunt every missing issue
-    (still paced by the source's rate limiter)."""
+    (still paced by the source's rate limiter).
+
+    `notes`, when given, collects plain-language reasons nothing was queued
+    (unlinked or failing sources, releases that matched no missing issue) so
+    an explicit search can tell the user why it came back empty."""
+    def note(message: str) -> None:
+        if notes is not None:
+            notes.append(message)
+
     if series.root_folder is None:
         log.warning("Not grabbing for %r: it has no root folder", series.title)
+        note("Not searched: the series has no root folder")
         return 0
     reason = await library_root_unavailable(session, series)
     if reason:
         log.warning("Not grabbing for %r: %s", series.title, reason)
+        note(f"Not searched: {reason}")
         return 0
     if only_monitored and not series.monitored:
         return 0
@@ -1269,6 +1291,7 @@ async def grab_missing_issues(
             # would duplicate everything
             log.info("monitor: %r has a series-level download in flight; skipping grabs",
                      series.title)
+            note("Not searched: a download for this series is still in progress")
             return 0
         active.update(covered)
     wanted = [
@@ -1277,6 +1300,7 @@ async def grab_missing_issues(
         and _releasable(i)
     ]
     if not wanted:
+        note("Nothing to search: every released issue is downloaded or already queued")
         return 0
 
     # Explicit blocklisting suppresses a release indefinitely. Exhausted
@@ -1303,15 +1327,20 @@ async def grab_missing_issues(
     wanted_titles = {nt for t in _titles_of(series) if (nt := normalize_title(t))}
     remaining = {i.number: i for i in wanted}
     queued = 0
-    for src in registry.enabled_ddl_sources(values):
+    ddl_sources = registry.enabled_ddl_sources(values)
+    if not ddl_sources and selected_client(values) is None:
+        note("No download source is enabled (Settings → Sources)")
+    for src in ddl_sources:
         if not remaining:
             break
         link = links.get(src.name)
         if link is None:
+            note(f"{src.name}: not linked to this series (use Edit sources to pick its listing)")
             continue
         wanted_titles.add(normalize_title(link.external_id))
 
-        if source_cooldown_remaining(src.name):
+        if cooldown := source_cooldown_remaining(src.name):
+            note(f"{src.name}: skipped, pausing for {max(1, round(cooldown / 60))} min after a source error")
             continue
         # one series-wide search, then match all wanted numbers
         try:
@@ -1319,9 +1348,13 @@ async def grab_missing_issues(
         except Exception as exc:
             _source_failed(src.name, exc)
             log.debug("monitor: %s list failed (%s)", src.name, type(exc).__name__)
+            note(f"{src.name}: search failed ({type(exc).__name__})")
             continue
-        queued += await _grab_matches(session, series, src.name, releases,
-                                      remaining, wanted_titles, failed_releases)
+        seen = {r.title for r in releases}
+        missing_before = len(remaining)
+        source_queued = await _grab_matches(session, series, src.name, releases,
+                                            remaining, wanted_titles, failed_releases)
+        queued += source_queued
 
         # targeted per-issue searches for stragglers (older issues that fell
         # off the recent-posts pages), capped per pass
@@ -1334,15 +1367,27 @@ async def grab_missing_issues(
                 log.debug("monitor: %s search failed (%s)", src.name, type(exc).__name__)
                 # A transient failure must not be repeated for every issue.
                 if source_cooldown_remaining(src.name):
+                    note(f"{src.name}: search failed ({type(exc).__name__}); stopped early")
                     break
                 continue
-            queued += await _grab_matches(session, series, src.name, results,
-                                          remaining, wanted_titles, failed_releases)
+            seen.update(r.title for r in results)
+            found = await _grab_matches(session, series, src.name, results,
+                                        remaining, wanted_titles, failed_releases)
+            source_queued += found
+            queued += found
+        if not source_queued:
+            noun = "release" if len(seen) == 1 else "releases"
+            note(f"{src.name}: {len(seen)} {noun} found, none covered the "
+                 f"{missing_before} missing issue{'' if missing_before == 1 else 's'}")
     if selected_client(values) is not None:
         from ..sources.queries import search_queries, search_variants
         for indexer in registry.enabled_torrent_indexers(values):
+            if not remaining:
+                break
             if source_cooldown_remaining(indexer.name):
+                note(f"{indexer.name}: skipped, pausing after an indexer error")
                 continue
+            indexer_missing = len(remaining)
             for issue in list(remaining.values())[:straggler_cap]:
                 queries = search_queries(series, issue, values)
                 try:
@@ -1381,6 +1426,10 @@ async def grab_missing_issues(
                         break
                 except Exception as exc:
                     log.warning("Torznab search/grab failed for series %d: %s", series.id, type(exc).__name__)
+                    note(f"{indexer.name}: search failed ({type(exc).__name__})")
+            if len(remaining) == indexer_missing:
+                note(f"{indexer.name}: no torrent matched the {indexer_missing} missing "
+                     f"issue{'' if indexer_missing == 1 else 's'}")
     if queued:
         log.info("Queued %d missing issue(s) for %r", queued, series.title)
     return queued

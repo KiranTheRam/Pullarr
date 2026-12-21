@@ -357,6 +357,8 @@ export default function SeriesDetail() {
   const [showCleanup, setShowCleanup] = useState(false);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [workNotice, setWorkNotice] = useState<string | null>(null);
+  // A search/refresh started here: its outcome is shown once the job ends.
+  const [watchedJob, setWatchedJob] = useState<{ id: number; label: string; seriesId: number } | null>(null);
   const [grabNotice, setGrabNotice] = useState<{ seriesId: number; count: number } | null>(null);
   const [showAddSyncNotice, setShowAddSyncNotice] = useState(false);
   const [issueFilter, setIssueFilter] = useState<"all" | "missing" | "downloaded" | "monitored">("all");
@@ -380,11 +382,15 @@ export default function SeriesDetail() {
     queryFn: () => api.get<QueueItem[]>("/queue"),
     refetchInterval: 2000,
   });
-  const { data: jobs } = useQuery({
+  const { data: recentJobs } = useQuery({
     queryKey: ["jobs", seriesId],
-    queryFn: () => api.get<JobItem[]>(`/jobs?series_id=${seriesId}&active=true`),
+    queryFn: () => api.get<JobItem[]>(`/jobs?series_id=${seriesId}&limit=10`),
     refetchInterval: 2000,
   });
+  const jobs = recentJobs?.filter((job) => job.status === "queued" || job.status === "running");
+  const finishedJob = watchedJob?.seriesId === seriesId
+    ? recentJobs?.find((job) => job.id === watchedJob.id && (job.status === "done" || job.status === "failed"))
+    : undefined;
 
   useEffect(() => {
     setShowAddSyncNotice(Boolean(locationState?.addedSeries));
@@ -419,16 +425,18 @@ export default function SeriesDetail() {
   });
 
   const refresh = useMutation({
-    mutationFn: () => api.post(`/series/${seriesId}/refresh`),
-    onSuccess: () => {
+    mutationFn: () => api.post<{ job_id: number }>(`/series/${seriesId}/refresh`),
+    onSuccess: (res) => {
+      setWatchedJob({ id: res.job_id, label: "Refresh", seriesId });
       showWorkNotice("Refreshing metadata, source links, and issues…");
       setTimeout(invalidate, 4000);
     },
   });
 
   const searchMissing = useMutation({
-    mutationFn: () => api.post(`/series/${seriesId}/search`),
-    onSuccess: () => {
+    mutationFn: () => api.post<{ job_id: number }>(`/series/${seriesId}/search`),
+    onSuccess: (res) => {
+      setWatchedJob({ id: res.job_id, label: "Search", seriesId });
       showWorkNotice("Searching sources for every missing released issue — grabs land in the queue…");
       setTimeout(invalidate, 4000);
     },
@@ -495,7 +503,7 @@ export default function SeriesDetail() {
   // only a fallback while the newly-created job has not appeared in polling yet.
   const fallbackWorkNotice = jobs?.length ? null : workNotice || addSyncNotice;
   const hasTopBanners =
-    Boolean(fallbackWorkNotice || scanResult || grabNotice?.seriesId === seriesId) || activeDownloads.length > 0 || Boolean(jobs?.length);
+    Boolean(fallbackWorkNotice || scanResult || finishedJob || grabNotice?.seriesId === seriesId) || activeDownloads.length > 0 || Boolean(jobs?.length);
 
   const issueRows = (issues: Issue[]) => {
     const filtered = issues.filter((issue) =>
@@ -687,6 +695,18 @@ export default function SeriesDetail() {
             <strong>{action} failed.</strong> {error.message}
           </div>
         ))}
+        {finishedJob && watchedJob && (
+          <div className={finishedJob.status === "failed" ? "error-banner job-result" : "activity-banner job-result"} role="status">
+            <strong>{watchedJob.label} {finishedJob.status === "failed" ? "failed" : "finished"}.</strong>
+            <ul>
+              {(finishedJob.status === "failed" ? finishedJob.error : finishedJob.detail)
+                .split("; ")
+                .filter(Boolean)
+                .map((line, index) => <li key={index}>{line}</li>)}
+            </ul>
+            <button className="btn sm" onClick={() => setWatchedJob(null)}>Dismiss</button>
+          </div>
+        )}
         {jobs && jobs.length > 0 && jobs.map((job) => (
           <div className="activity-banner" key={job.id}>
             <span className="mini-spinner" />
