@@ -349,6 +349,41 @@ class JobOut(BaseModel):
     series_title: str = ""
 
 
+class MonitorGrabOut(BaseModel):
+    title: str
+    source: str
+    kind: str
+    issues: list[str]
+
+
+class MonitorItemOut(BaseModel):
+    series_id: int
+    title: str
+    grabs: list[MonitorGrabOut] = []
+    problems: list[str] = []
+    notes: list[str] = []
+
+
+class MonitorRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    preview: bool
+    status: str
+    started_at: datetime
+    finished_at: datetime | None
+    total: int
+    checked: int
+    skipped: int
+    queued: int
+    warnings: int
+    failed: int
+    note: str
+
+
+class MonitorRunDetailOut(MonitorRunOut):
+    items: list[MonitorItemOut]
+
+
 class SystemStatus(BaseModel):
     version: str
     series_count: int

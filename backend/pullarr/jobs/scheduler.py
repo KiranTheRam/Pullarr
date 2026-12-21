@@ -9,6 +9,7 @@ from ..db import session_scope
 from ..download.clients import selected_client
 from ..models import utcnow
 from .. import settings_service
+from .monitor_runs import recover_interrupted_runs
 from .quarantine import cleanup_quarantine
 from .tasks import monitor_all, process_direct_queue, sync_torrent_clients
 from .service import recover_interrupted_downloads, recover_interrupted_jobs
@@ -26,6 +27,7 @@ async def start() -> None:
         recovered_downloads = await recover_interrupted_downloads(session)
         if recovered_downloads:
             log.warning("Recovered %d interrupted download(s) for retry", recovered_downloads)
+        await recover_interrupted_runs(session)
         values = await settings_service.get_all(session)
 
     _runs.clear()

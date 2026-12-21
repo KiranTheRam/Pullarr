@@ -4,7 +4,7 @@ monitor loop."""
 
 import asyncio
 from collections.abc import Sequence
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass, field
 import logging
 import shutil
@@ -18,7 +18,7 @@ from sqlalchemy import func, inspect, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from .. import kavita, notifications
+from .. import kavita, notifications, settings_service
 from ..db import session_scope
 from ..download.coordination import importing_download, _importing_downloads
 from ..download.ddl import DownloadCancelled, download_release
@@ -42,8 +42,10 @@ from ..models import (
     Series,
     SeriesSourceLink,
     SeriesStatus,
+    utcnow,
 )
 from ..monitoring import issue_wanted, resolve_initial_future
+from . import monitor_runs
 from .quarantine import QUARANTINE_PATH_PREFIX, quarantine_payload, staging_dir
 from .service import series_lock, update_job
 from ..sources import registry
@@ -70,6 +72,8 @@ log = logging.getLogger(__name__)
 # per-series cap on targeted per-issue searches in one monitor pass, so a
 # freshly added long series doesn't hammer the source
 ISSUE_SEARCH_CAP = 5
+
+NOTHING_TO_SEARCH = "Nothing to search: every released issue is downloaded or already queued"
 
 _active_downloads: dict[int, Event] = {}
 
@@ -254,7 +258,9 @@ def _titles_of(series: Series) -> list[str]:
     return [series.title, *[t for t in series.alt_titles.split("\n") if t]]
 
 
-async def link_sources(session: AsyncSession, series: Series, values: dict[str, str]) -> None:
+async def link_sources(
+    session: AsyncSession, series: Series, values: dict[str, str], *, save: bool = True,
+) -> None:
     """Link the series on every enabled DDL source it isn't linked to. For a
     DDL source the link is the search term whose posts belong to this series;
     when the source has no matching posts (yet) we still link by title so the
@@ -302,8 +308,10 @@ async def link_sources(session: AsyncSession, series: Series, values: dict[str, 
                 external_url=match.url if match else "",
             )
         )
-        log.info("Linked %r to %s search term %r", series.title, src.name, external_id)
-    await session.commit()
+        if save:
+            log.info("Linked %r to %s search term %r", series.title, src.name, external_id)
+    if save:
+        await session.commit()
 
 
 # --------------------------------------------------------------- refreshes
@@ -368,10 +376,12 @@ async def reconcile_downloaded_files(session: AsyncSession, series: Series) -> i
     return missing
 
 
-async def scan_series_folder(session: AsyncSession, series: Series) -> None:
+async def scan_series_folder(session: AsyncSession, series: Series, *, save: bool = True) -> None:
     """Adopt existing library folders for the series and mark issues that are
-    already on disk as owned (so they aren't re-downloaded)."""
-    from ..library.scanner import find_existing_folder, resolve_folders, scan_series_async
+    already on disk as owned (so they aren't re-downloaded).
+
+    With ``save=False`` a detached series is updated in memory only."""
+    from ..library.scanner import find_existing_folder, resolve_folders, scan_series, scan_series_async
 
     if series.root_folder is None:
         return
@@ -385,13 +395,20 @@ async def scan_series_folder(session: AsyncSession, series: Series) -> None:
         if found:
             series.folder_name = found
             folders = resolve_folders(root, series, extras)
-    result = await scan_series_async(
-        session, series, list(series.issues), folders, root=root,
-        expect_content=await root_expects_content(session, series),
-    )
+    expect_content = await root_expects_content(session, series)
+    if save:
+        result = await scan_series_async(
+            session, series, list(series.issues), folders, root=root, expect_content=expect_content,
+        )
+    else:
+        result = await run_library_work(
+            scan_series, series, list(series.issues), folders, root, expect_content,
+            naming_template=await settings_service.get(session, "naming_template"),
+        )
     if result.root_unavailable:
         raise LibraryUnavailableError(result.root_unavailable)
-    await session.commit()
+    if save:
+        await session.commit()
 
 
 async def refresh_series_full(
@@ -616,14 +633,18 @@ async def enqueue_direct(
     # The manual and automatic paths can both discover a release while
     # waiting on a source. Only one may enqueue it at a time.
     async with _direct_enqueue_lock:
-        active = await session.scalar(select(Download).where(
-            Download.kind == DownloadKind.DIRECT, Download.series_id == series.id,
-            Download.source_name == source_name, Download.payload == external_id,
-            Download.status.in_([DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.IMPORTING]),
-        ).limit(1))
-        if active is not None:
-            raise DirectAlreadyQueued("This release is already in the queue.")
+        await _require_not_queued(session, series, source_name, external_id)
         return await _insert_direct(session, series, issue, source_name, external_id, title)
+
+
+async def _require_not_queued(session: AsyncSession, series: Series, source_name: str, external_id: str) -> None:
+    active = await session.scalar(select(Download.id).where(
+        Download.kind == DownloadKind.DIRECT, Download.series_id == series.id,
+        Download.source_name == source_name, Download.payload == external_id,
+        Download.status.in_([DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.IMPORTING]),
+    ).limit(1))
+    if active is not None:
+        raise DirectAlreadyQueued("This release is already in the queue.")
 
 
 async def _insert_direct(
@@ -695,6 +716,27 @@ async def submit_torrent(
     finally:
         await client.close()
     return torrent_hash
+
+
+async def _check_torrent(magnet: str, values: dict[str, str], blocked_hashes: set[str]) -> None:
+    """Raise what submitting this release would raise, without submitting it.
+
+    Torrent-file links are not fetched, since indexers can count that as a grab.
+    """
+    client_name = selected_client(values)
+    torrent_hash = magnet_btih_hex(magnet)
+    if not torrent_hash and not magnet.startswith(("http://", "https://")):
+        raise ValueError("Torrent must include a valid btih info hash")
+    if torrent_hash in blocked_hashes:
+        raise SuppressedTorrentRelease
+    # Only Transmission refuses a torrent it already has.
+    if torrent_hash and client_name == "transmission":
+        client = create_client(values, client_name)
+        try:
+            if await client.get_torrent(torrent_hash):
+                raise TorrentAlreadyExists("Transmission already has this torrent")
+        finally:
+            await client.close()
 
 
 async def enqueue_torrent(
@@ -1335,6 +1377,8 @@ async def grab_missing_issues(
     straggler_cap: int | None = ISSUE_SEARCH_CAP,
     notes: list[str] | None = None,
     problems: list[str] | None = None,
+    grabs: list[dict] | None = None,
+    dry_run: bool = False,
 ) -> int:
     """Queue missing released issues from linked DDL sources.
 
@@ -1351,7 +1395,10 @@ async def grab_missing_issues(
 
     `notes`, when given, collects plain-language reasons nothing was queued
     (unlinked or failing sources, releases that matched no missing issue) so
-    an explicit search can tell the user why it came back empty."""
+    an explicit search can tell the user why it came back empty.
+
+    `grabs`, when given, collects each chosen release. With `dry_run` the
+    choice is made the same way, but nothing is queued or saved."""
     def note(message: str, *, problem: bool = False) -> None:
         if notes is not None and message not in notes:
             notes.append(message)
@@ -1395,7 +1442,7 @@ async def grab_missing_issues(
         and _releasable(i)
     ]
     if not wanted:
-        note("Nothing to search: every released issue is downloaded or already queued")
+        note(NOTHING_TO_SEARCH)
         return 0
 
     # Explicit blocklisting suppresses a release indefinitely. Exhausted
@@ -1436,7 +1483,8 @@ async def grab_missing_issues(
         # Rotate the bounded fallback across the backlog, even after restart.
         offset = (series.search_offset or 0) % len(wanted)
         wanted = wanted[offset:] + wanted[:offset]
-        series.search_offset = (offset + straggler_cap) % len(wanted)
+        if not dry_run:
+            series.search_offset = (offset + straggler_cap) % len(wanted)
     remaining = {i.id: i for i in wanted}
     queued = 0
     ddl_sources = registry.enabled_ddl_sources(values)
@@ -1466,7 +1514,8 @@ async def grab_missing_issues(
         seen = {r.external_id for r in releases}
         missing_before = len(remaining)
         source_queued = await _grab_matches(session, series, src.name, releases,
-                                            remaining, wanted_titles, failed_releases, exhausted)
+                                            remaining, wanted_titles, failed_releases, exhausted,
+                                            grabs=grabs, dry_run=dry_run)
         queued += source_queued
 
         # targeted per-issue searches for stragglers (older issues that fell
@@ -1488,7 +1537,8 @@ async def grab_missing_issues(
                 continue
             seen.update(r.external_id for r in results)
             found = await _grab_matches(session, series, src.name, results,
-                                        remaining, wanted_titles, failed_releases, exhausted)
+                                        remaining, wanted_titles, failed_releases, exhausted,
+                                            grabs=grabs, dry_run=dry_run)
             source_queued += found
             queued += found
         if not source_queued:
@@ -1537,16 +1587,22 @@ async def grab_missing_issues(
                         raise
                     for release in sorted(torrents, key=lambda r: r.seeders, reverse=True):
                         try:
-                            await enqueue_torrent(
-                                session, series, release.magnet, release.title, values,
-                                source_name=release.source_name, issue=issue, blocked_hashes=failed_torrent_hashes,
-                            )
+                            if dry_run:
+                                await _check_torrent(release.magnet, values, failed_torrent_hashes)
+                            else:
+                                await enqueue_torrent(
+                                    session, series, release.magnet, release.title, values,
+                                    source_name=release.source_name, issue=issue,
+                                    blocked_hashes=failed_torrent_hashes,
+                                )
                         except (SuppressedTorrentRelease, TorrentAlreadyExists):
                             continue
                         except ValueError:
                             log.warning("Skipping invalid torrent metadata from %s", indexer.name)
                             continue
                         remaining.pop(issue.id, None)
+                        if grabs is not None:
+                            grabs.append(_grab_record("torrent", release.source_name, release.title, [issue]))
                         queued += 1
                         break
                 except Exception as exc:
@@ -1555,48 +1611,116 @@ async def grab_missing_issues(
             if len(remaining) == indexer_missing:
                 note(f"{indexer.name}: no torrent matched the {indexer_missing} missing "
                      f"issue{'' if indexer_missing == 1 else 's'}")
-    if queued:
+    if queued and not dry_run:
         log.info("Queued %d missing issue(s) for %r", queued, series.title)
     return queued
 
 
+def _grab_record(kind: str, source: str, title: str, issues: list[Issue]) -> dict:
+    return {"title": title, "source": source, "kind": kind,
+            "issues": [i.display_number or f"{i.number:g}" for i in sorted(issues, key=lambda i: i.number)]}
+
+
 @dataclass
 class MonitorResult:
+    total: int = 0
     checked: int = 0
     skipped: int = 0
     queued: int = 0
     warnings: int = 0
     failed: int = 0
-    examples: list[str] = field(default_factory=list)
+    metadata_due: int = 0
+    cancelled: bool = False
+    # {"series_id", "title", "grabs", "problems", "notes"} for each series
+    # with something to report. Quiet series only appear in the counts.
+    items: list[dict] = field(default_factory=list)
 
-    def record_problem(self, title: str, reason: str) -> None:
-        if len(self.examples) < 3:
-            self.examples.append(f"{title} — {reason}")
+    def record(self, series_id: int, title: str, *, grabs=(), problems=(), notes=()) -> None:
+        if not (grabs or problems or notes):
+            return
+        if not self.items or self.items[-1]["series_id"] != series_id:
+            self.items.append({"series_id": series_id, "title": title, "grabs": [], "problems": [], "notes": []})
+        item = self.items[-1]
+        item["grabs"].extend(grabs)
+        item["problems"].extend(problems)
+        item["notes"].extend(notes)
 
     def summary(self) -> str:
         counts = (f"{self.checked} checked, {self.skipped} skipped, {self.queued} downloads queued, "
                   f"{self.warnings} with warnings, {self.failed} failed")
-        return " · ".join([counts, *self.examples])
+        examples = [f"{item['title']} — {item['problems'][0]}" for item in self.items if item["problems"]]
+        return " · ".join([counts, *examples[:3]])
+
+    def saved(self) -> dict:
+        return {key: getattr(self, key) for key in
+                ("total", "checked", "skipped", "queued", "warnings", "failed", "items")}
 
 
 async def monitor_all() -> MonitorResult:
+    """Check every monitored series and queue what is missing."""
+    async with session_scope() as session:
+        run_id = await monitor_runs.start_run(session, preview=False)
+    return await _monitor_pass(run_id, preview=False)
+
+
+async def preview_monitor(run_id: int) -> None:
+    """Make the choices of the next pass without queueing or saving them."""
+    try:
+        await _monitor_pass(run_id, preview=True)
+    except Exception:
+        log.exception("Monitor preview failed")  # recorded on the run
+
+
+async def _monitor_pass(run_id: int, *, preview: bool) -> MonitorResult:
+    result = MonitorResult()
+    stop = monitor_runs.active[run_id]
+    outcome: dict = {"status": "failed", "note": "Stopped by an unexpected error. Check the server log."}
+    try:
+        await _check_series(run_id, result, stop, preview)
+        outcome = {"status": "warning" if result.failed or result.warnings else "done", "note": ""}
+        if result.cancelled:
+            outcome = {"status": "cancelled", "note": "Stopped before every series was checked."}
+        elif result.metadata_due:
+            outcome["note"] = (f"{result.metadata_due} series will refresh metadata first, "
+                               "so the real pass may find newly listed issues.")
+        return result
+    except asyncio.CancelledError:
+        outcome = {"status": "interrupted", "note": "Pullarr stopped before this finished."}
+        raise
+    finally:
+        monitor_runs.active.pop(run_id, None)
+        async with session_scope() as session:
+            await monitor_runs.save_run(
+                session, run_id, {**result.saved(), **outcome, "finished_at": utcnow()}, prune=True)
+
+
+async def _check_series(run_id: int, result: MonitorResult, stop: Event, preview: bool) -> None:
     """One failed series must not starve the rest of the library."""
     async with session_scope() as session:
         series_ids = (await session.scalars(
             select(Series.id).where(Series.monitored.is_(True)).order_by(Series.id)
         )).all()
 
-    result = MonitorResult()
+    result.total = len(series_ids)
+    saved_at = 0.0
     for index, series_id in enumerate(series_ids):
+        if stop.is_set():
+            result.cancelled = True
+            break
+        if time.monotonic() - saved_at >= 2:
+            async with session_scope() as session:
+                await monitor_runs.save_run(session, run_id, result.saved())
+            saved_at = time.monotonic()
         lock = series_lock(series_id)
-        if lock.locked():
+        if lock.locked() and not preview:
             result.skipped += 1
             continue
         title = f"Series {series_id}"
         try:
-            async with lock, session_scope() as session:
+            # A preview only reads, so it must not hold up work on the series.
+            async with nullcontext() if preview else lock, session_scope() as session:
                 values = await registry.apply_settings(session)
-                if values.get("monitor_enabled") == "false":
+                if values.get("monitor_enabled") == "false" and not preview:
                     result.skipped += len(series_ids) - index
                     break
                 series = await _load_series(session, series_id)
@@ -1604,14 +1728,34 @@ async def monitor_all() -> MonitorResult:
                     result.skipped += 1
                     continue
                 title = series.title
-                await _monitor_series(session, series, values, result)
+                if preview:
+                    await _preview_series(session, series, values, result)
+                else:
+                    await _monitor_series(session, series, values, result)
                 result.checked += 1
         except Exception as exc:
             result.failed += 1
             reason = "Library unavailable" if isinstance(exc, LibraryUnavailableError) else type(exc).__name__
-            result.record_problem(title, reason)
-            log.exception("Monitor failed for series %d", series_id)
-    return result
+            result.record(series_id, title, problems=[reason])
+            log.exception("Monitor %s failed for series %d", "preview" if preview else "pass", series_id)
+
+
+async def _preview_series(
+    session: AsyncSession, series: Series, values: dict[str, str], result: MonitorResult,
+) -> None:
+    # Detached rows can be changed freely: no flush or commit can save them.
+    session.expunge_all()
+    result.metadata_due += metadata_refresh_due(series)
+    problems: list[str] = []
+    notes: list[str] = []
+    grabs: list[dict] = []
+    await link_sources(session, series, values, save=False)
+    await scan_series_folder(session, series, save=False)
+    await grab_missing_issues(session, series, values, notes=notes, problems=problems, grabs=grabs, dry_run=True)
+    result.queued += len(grabs)
+    result.warnings += bool(problems)
+    result.record(series.id, series.title, grabs=grabs, problems=problems,
+                  notes=[n for n in notes if n not in problems and n != NOTHING_TO_SEARCH])
 
 
 def _monitor_due(series: Series, values: dict[str, str]) -> bool:
@@ -1629,6 +1773,7 @@ async def _monitor_series(
     session: AsyncSession, series: Series, values: dict[str, str], result: MonitorResult,
 ) -> None:
     problems: list[str] = []
+    grabs: list[dict] = []
     if metadata_refresh_due(series):
         try:
             await refresh_series_metadata(session, series)
@@ -1643,12 +1788,16 @@ async def _monitor_series(
             log.warning("Monitor metadata refresh failed for %r: %s", series.title, exc)
     await link_sources(session, series, values)
     await scan_series_folder(session, series)
-    result.queued += await grab_missing_issues(session, series, values, problems=problems)
-    series.last_monitored_at = datetime.now(timezone.utc)
-    await session.commit()
-    if problems:
-        result.warnings += 1
-        result.record_problem(series.title, problems[0])
+    series_id, title = series.id, series.title
+    try:
+        await grab_missing_issues(session, series, values, problems=problems, grabs=grabs)
+        series.last_monitored_at = datetime.now(timezone.utc)
+        await session.commit()
+        result.warnings += bool(problems)
+    finally:
+        # A later failure does not undo downloads that were already queued.
+        result.queued += len(grabs)
+        result.record(series_id, title, grabs=grabs, problems=problems)
 
 
 def _year_rank(release: SourceRelease, issue: Issue) -> int:
@@ -1666,6 +1815,9 @@ async def _grab_matches(
     wanted_titles: set[str],
     failed_releases: set[tuple[str, str]] | None = None,
     exhausted: dict[tuple[str, str], set[int]] | None = None,
+    *,
+    grabs: list[dict] | None = None,
+    dry_run: bool = False,
 ) -> int:
     """Enqueue every release that matches a still-wanted issue. A multi-issue
     bundle ("#1-3") is grabbed once and covers all wanted issues in its span.
@@ -1696,8 +1848,13 @@ async def _grab_matches(
         # one download, tied to the lowest covered issue; the importer marks
         # every issue the downloaded file actually spans
         try:
-            await enqueue_direct(session, series, anchor, source_name, r.external_id, r.title)
+            if dry_run:
+                await _require_not_queued(session, series, source_name, r.external_id)
+            else:
+                await enqueue_direct(session, series, anchor, source_name, r.external_id, r.title)
         except DirectAlreadyQueued:
             continue
+        if grabs is not None:
+            grabs.append(_grab_record("direct", source_name, r.title, covered))
         queued += 1
     return queued

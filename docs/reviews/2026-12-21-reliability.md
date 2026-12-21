@@ -20,7 +20,7 @@ This review follows the code paths and exercises them with isolated databases, f
 
 ## What runs without a click
 
-**Activity → Jobs** shows the four recurring tasks. Their next check is a scheduled opportunity. A long-running task skips overlapping ticks and does not start another copy of itself. The latest result is held in memory. A successful queue check means the worker completed its pass. Look in **Queue**, **Failed** and **History** for the individual transfers.
+**Activity → Jobs** shows the four recurring tasks. Their next check is a scheduled opportunity. A long-running task skips overlapping ticks and does not start another copy of itself. The latest result is held in memory, while monitor passes are also saved in **Monitor history**. A successful queue check means the worker completed its pass. Look in **Queue**, **Failed** and **History** for the individual transfers.
 
 | Task | Trigger and controls | Recommendation |
 | --- | --- | --- |
@@ -41,13 +41,13 @@ Metadata refresh and finished-series checks happen **inside the monitor**. Finis
 
 1. **Make uncertain matches reviewable before import.** Show the normalized title, year evidence, issue range, file identity and rejection reason together. Preserve the source evidence with imported files. A plain numbered archive from a different run can still look valid if source dates and embedded metadata are absent. Until then, inspect **Edit sources** for existing incorrect links and compare previously imported files manually. This branch does not relabel, replace or delete earlier downloads.
 2. **Separate expensive disk reconciliation from routine searches.** Measure scan duration and file counts per series first. Cache unchanged archive metadata and retain a periodic full scan with the existing mount checks. Avoid skipping the pre-grab check for missing files. A slow share can still make an hourly pass run past its next tick.
-3. **Keep a bounded history of monitor summaries and add a dry run.** Record the last several passes, including per-source failure counts and skipped series. Let a user preview what would be queued. Avoid a database record every ten seconds. Keep failure history and explicit release blocks independent of any future history pruning.
+3. **Preview and history of monitor passes. Done.** Activity → Jobs previews the next pass with the same matching code and saves the last 50 passes. Keep failure history and explicit release blocks independent of this pruning.
 4. **Consolidate job execution.** Move submission, cancellation and restart handling behind one worker interface. The current process-local locks assume one application process. Separate batches can run concurrently and a restart interrupts them. Split search, import and torrent reconciliation out of `jobs/tasks.py` as those boundaries become testable.
 5. **Make destructive operations explicit.** Offer separate actions to detach a torrent, remove it with data, or block future grabs. The existing client removal operation still deletes its data after confirmation. A cancelled release remains eligible for future automation unless blocked.
 
 ## Upgrade and verification
 
-The additive SQLite migration creates `series.search_offset` with a zero default and `downloads.undelivered` with an empty list. Finished downloads from before the upgrade have no such record, so a short pack can be fetched once more before it is remembered. Monitoring remains enabled by default and existing intervals are preserved. Use the normal appdata backup procedure before upgrading. No new external service or dependency is required.
+The additive SQLite migration creates `series.search_offset` with a zero default and `downloads.undelivered` with an empty list. Finished downloads from before the upgrade have no such record, so a short pack can be fetched once more before it is remembered. A new `monitor_runs` table holds the pass history and starts empty. Monitoring remains enabled by default and existing intervals are preserved. Use the normal appdata backup procedure before upgrading. No new external service or dependency is required.
 
 The regression suite covers repeated migration, scheduler startup and settings changes, wrong-run releases, source aliases, failed scans, backlog rotation, duplicate requests, queue removal, partial batches and Wanted pagination. Browser checks cover phone, landscape and desktop navigation. Live providers, real torrent clients and production library contents were outside the local test environment.
 
@@ -56,8 +56,8 @@ The regression suite covers repeated migration, scheduler startup and settings c
 | Check | Outcome |
 | --- | --- |
 | Backend before changes | 1,138 passed, one Linux-only address-space test skipped on macOS |
-| Backend after changes | 1,166 passed, same skip |
-| Frontend unit tests | 29 passed |
+| Backend after changes | 1,179 passed, same skip |
+| Frontend unit tests | 30 passed |
 | TypeScript and Vite production build | Passed |
-| Playwright with fixture API | 40 passed, five device-specific skips |
+| Playwright with fixture API | 45 passed, five device-specific skips |
 | FastAPI with temporary appdata | Authenticated schedule read and settings update passed. The real direct queue tick completed while the other schedules were paused and created no job history row. |

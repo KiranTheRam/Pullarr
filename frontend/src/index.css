@@ -826,6 +826,16 @@ table.data-table {
 .schedule-note { margin-top: 4px; max-width: 42ch; white-space: normal; }
 .schedule a, .settings-section .section-hint a { color: var(--info); }
 .schedule-table td, .jobs-table td { white-space: normal; overflow-wrap: anywhere; }
+.schedule .run-summary { margin: 12px 0; }
+.run-summary .schedule-note { display: block; max-width: none; }
+.run-error { color: var(--danger); margin-top: 10px; }
+.run-detail h3 { font-size: 14px; margin: 14px 0 6px; }
+.run-detail details { margin-top: 14px; }
+.run-detail summary { cursor: pointer; color: var(--text-dim); }
+.run-reasons { margin: 6px 0; padding-left: 18px; color: var(--text-dim); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.grabs-table td, .runs-table td { white-space: normal; overflow-wrap: anywhere; }
+.grabs-table th, .grabs-table td:last-child { white-space: nowrap; overflow-wrap: normal; }
+.run-history { max-height: 420px; overflow-y: auto; }
 #automation { scroll-margin-top: 16px; }
 
 /* ---------- forms / settings ---------- */

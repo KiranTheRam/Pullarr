@@ -10,7 +10,6 @@ import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import HTTPException
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pullarr import settings_service
 from pullarr.api import queue, series as series_api, settings, system
@@ -19,30 +18,12 @@ from pullarr.jobs import scheduler, tasks
 from pullarr.jobs.service import create_job
 from pullarr.metadata.base import IssueMetadata
 from pullarr.models import (
-    Base, Download, DownloadKind, DownloadStatus, Issue, Job, JobKind, JobStatus,
+    Download, DownloadKind, DownloadStatus, Issue, Job, JobKind, JobStatus,
     RootFolder, Series, SeriesSourceLink, utcnow,
 )
 from pullarr.sources.base import SourceRelease, SourceSeries
 from pullarr.sources.getcomics import parse_search_page
 from pullarr.util import release_covers_issue
-
-
-@pytest.fixture
-async def sessions(tmp_path, monkeypatch):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr(tasks, "session_scope", factory)
-    monkeypatch.setattr(scheduler, "session_scope", factory)
-    monkeypatch.setattr(tasks.registry, "apply_settings", settings_service.get_all)
-    monkeypatch.setattr(tasks.registry, "enabled_ddl_sources", lambda _: [])
-    monkeypatch.setattr(tasks, "_source_cooldown_until", {})
-    monkeypatch.setattr(tasks, "_link_retry_at", {})
-    try:
-        yield factory
-    finally:
-        await engine.dispose()
 
 
 async def test_schedule_respects_restart_pause_and_unrelated_settings(sessions, monkeypatch):
@@ -99,7 +80,7 @@ async def test_monitor_isolates_scan_failures_and_skips_busy_series(sessions, mo
             raise OSError("unreadable folder")
 
     monkeypatch.setattr(tasks, "scan_series_folder", scan)
-    grab = AsyncMock(return_value=2)
+    grab = AsyncMock(side_effect=lambda *_, grabs, **__: grabs.extend([{"title": "a"}, {"title": "b"}]))
     monkeypatch.setattr(tasks, "grab_missing_issues", grab)
     async with tasks.series_lock(2):
         async with sessions() as session:
@@ -107,7 +88,11 @@ async def test_monitor_isolates_scan_failures_and_skips_busy_series(sessions, mo
                 await series_api.delete_series(2, session)
             assert blocked.value.status_code == 409
         result = await tasks.monitor_all()
-    assert result == tasks.MonitorResult(checked=1, skipped=1, queued=2, failed=1, examples=["Broken — OSError"])
+    assert result == tasks.MonitorResult(total=3, checked=1, skipped=1, queued=2, failed=1, items=[
+        {"series_id": 1, "title": "Broken", "grabs": [], "problems": ["OSError"], "notes": []},
+        {"series_id": 3, "title": "OK", "grabs": [{"title": "a"}, {"title": "b"}], "problems": [], "notes": []},
+    ])
+    assert result.summary().endswith("1 failed · Broken — OSError")
     assert grab.await_count == 1 and grab.await_args.args[1].title == "OK"
     async with sessions() as session:
         assert (await session.get(Series, 1)).last_monitored_at is None

@@ -219,6 +219,33 @@ export interface JobItem {
   series_title: string;
 }
 
+export interface MonitorItem {
+  series_id: number;
+  title: string;
+  grabs: { title: string; source: string; kind: string; issues: string[] }[];
+  problems: string[];
+  notes: string[];
+}
+
+export interface MonitorRun {
+  id: number;
+  preview: boolean;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  total: number;
+  checked: number;
+  skipped: number;
+  queued: number;
+  warnings: number;
+  failed: number;
+  note: string;
+}
+
+export interface MonitorRunDetail extends MonitorRun {
+  items: MonitorItem[];
+}
+
 export interface SystemStatus {
   version: string;
   series_count: number;

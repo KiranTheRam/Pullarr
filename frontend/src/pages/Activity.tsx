@@ -1,4 +1,5 @@
 import { PageControls, PAGE_SIZE } from "../components/PageControls";
+import { MonitorHistory, MonitorPreview } from "../components/MonitorRuns";
 import DataTable from "../components/DataTable";
 import { Icon } from "../components/Icon";
 import { useState } from "react";
@@ -358,7 +359,7 @@ export default function Activity() {
         </button>
       </Toolbar>
       <div className="content">
-        {tab === "queue" ? <Queue /> : tab === "failed" ? <FailedDownloads /> : tab === "jobs" ? <><Schedule /><h2 className="jobs-heading">Recent jobs</h2><Jobs /></> : <History />}
+        {tab === "queue" ? <Queue /> : tab === "failed" ? <FailedDownloads /> : tab === "jobs" ? <><Schedule /><MonitorPreview /><MonitorHistory /><h2 className="jobs-heading">Recent jobs</h2><Jobs /></> : <History />}
       </div>
     </>
   );

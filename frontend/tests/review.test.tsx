@@ -374,3 +374,22 @@ test("removing active torrents warns about client data for individual and bulk a
   expect(api.del).not.toHaveBeenCalled();
   expect(api.post).not.toHaveBeenCalled();
 });
+
+test("monitor preview starts, reports a conflict and can be stopped", async () => {
+  const run = { id: 4, preview: true, status: "running", started_at: event.created_at, finished_at: null, total: 9, checked: 3, skipped: 1, queued: 2, warnings: 0, failed: 0, note: "" };
+  let previews: unknown[] = [];
+  vi.mocked(api.get).mockImplementation(async (path: string) =>
+    path.includes("runs?preview=true") ? previews : path.endsWith("/runs/4") ? { ...run, items: [] } : []);
+  vi.mocked(api.post).mockRejectedValueOnce(new Error("A monitor pass or preview is already running."));
+  mount(<Activity />, "/activity?tab=jobs");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Preview next pass" }));
+  expect((await screen.findByText("A monitor pass or preview is already running.")).getAttribute("role")).toBe("alert");
+
+  vi.mocked(api.post).mockImplementation(async () => { previews = [run]; return run; });
+  await user.click(screen.getByRole("button", { name: "Preview next pass" }));
+  await screen.findByText(/4 of 9 series, 2 downloads so far/);
+  await user.click(screen.getByRole("button", { name: "Stop preview" }));
+  await screen.findByRole("button", { name: /Stopping after this series/ });
+  expect(vi.mocked(api.post).mock.calls.at(-1)?.[0]).toBe("/system/monitor/runs/4/cancel");
+});

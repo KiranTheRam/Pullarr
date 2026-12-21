@@ -293,6 +293,28 @@ class ApiKey(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
+class MonitorRun(Base):
+    """One monitor pass, or a preview of the next one."""
+
+    __tablename__ = "monitor_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    preview: Mapped[bool] = mapped_column(Boolean, default=False)
+    # running / done / warning / failed / cancelled / interrupted
+    status: Mapped[str] = mapped_column(String, default="running")
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    checked: Mapped[int] = mapped_column(Integer, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+    queued: Mapped[int] = mapped_column(Integer, default=0)  # previews: would be queued
+    warnings: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(Text, default="")
+    # series with something to report; see tasks.MonitorResult.items
+    items: Mapped[list[dict]] = mapped_column(JSON, default=list)
+
+
 class JobKind(str, enum.Enum):
     REFRESH_SERIES = "refresh_series"
     SEARCH_MISSING = "search_missing"

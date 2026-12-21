@@ -208,6 +208,19 @@ check. Scheduled results reset on restart. Recent jobs shows saved requests
 such as **Search missing**, **Refresh metadata** and **Scan library**.
 The API exposes the schedule at `GET /api/v1/system/schedule`.
 
+**Monitor preview** on the same page lists what the next series monitor pass
+would download, and why other missing issues were not matched. It makes the
+same source searches and folder checks as a real pass, but queues and saves
+nothing. It also works while monitoring is paused. It does not refresh metadata,
+so a real pass can find newly listed issues. Torrent-file links are not fetched,
+because some indexers count that as a download. Releases can change between a
+preview and the next pass.
+
+**Monitor history** keeps the last 50 passes across restarts, with the downloads
+each one queued and the series that had problems. The last five previews are
+kept too, and the page shows the newest. The API lists both at
+`GET /api/v1/system/monitor/runs` (add `?preview=true` for previews).
+
 | Task | Default interval | What happens |
 | --- | --- | --- |
 | Series monitor | 60 minutes | Checks monitored series, refreshes metadata when due, scans folders and searches for missing monitored issues. |
