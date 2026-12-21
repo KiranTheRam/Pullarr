@@ -21,7 +21,10 @@ log = logging.getLogger(__name__)
 
 API_URL = "https://comicvine.gamespot.com/api"
 
-VOLUME_FIELDS = "id,name,start_year,publisher,image,description,count_of_issues,aliases"
+VOLUME_FIELDS = "id,name,start_year,publisher,image,description,deck,count_of_issues,aliases"
+
+# ComicVine caps a search page at this many results
+SEARCH_PAGE_SIZE = 25
 ISSUE_FIELDS = "id,issue_number,name,cover_date,store_date,image"
 
 # ComicVine allows 200 requests/resource/hour — pace well under that and
@@ -150,16 +153,38 @@ class ComicVineProvider(MetadataProvider):
             cover_url=image.get("medium_url") or image.get("original_url") or "",
             genres=[],
             total_issues=volume.get("count_of_issues"),
+            deck=_clean_html(volume.get("deck")),
         )
 
     async def search(self, query: str, limit: int = 20) -> list[SeriesMetadata]:
-        data = await self._get("search", {
-            "query": query,
-            "resources": "volume",
-            "field_list": VOLUME_FIELDS,
-            "limit": min(limit, 25),
-        })
-        return [self._to_metadata(v) for v in data.get("results") or []]
+        """Volumes matching the query, in ComicVine's own order. ComicVine
+        pages its search at 25, so larger limits fetch successive pages; its
+        relevance order is poor (translated editions often come first), so
+        callers that show results rank them with metadata.ranking."""
+        # ComicVine's `page` counts in units of `limit`, so keep the size fixed
+        page_size = min(limit, SEARCH_PAGE_SIZE)
+        results: list[SeriesMetadata] = []
+        seen: set[str] = set()
+        page = 1
+        while len(results) < limit:
+            data = await self._get("search", {
+                "query": query,
+                "resources": "volume",
+                "field_list": VOLUME_FIELDS,
+                "limit": page_size,
+                "page": page,
+            })
+            batch = data.get("results") or []
+            for volume in batch:
+                meta = self._to_metadata(volume)
+                if meta.provider_id not in seen:
+                    seen.add(meta.provider_id)
+                    results.append(meta)
+            total = int(data.get("number_of_total_results") or 0)
+            if len(batch) < page_size or page * page_size >= total:
+                break
+            page += 1
+        return results[:limit]
 
     async def get_series(self, provider_id: str) -> SeriesMetadata | None:
         try:

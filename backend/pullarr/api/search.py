@@ -6,6 +6,7 @@ from sqlalchemy.orm import selectinload
 from ..download.clients import selected_client
 from ..db import get_session
 from ..metadata.comicvine import ComicVineError, provider as comicvine
+from ..metadata.ranking import rank_results, split_query_year
 from ..models import Issue, Series
 from ..schemas import MetadataResult, ReleaseOut, ReleaseSearchOut
 from ..sources import registry
@@ -13,12 +14,19 @@ from ..util import normalize_title, release_covers_issue, strip_issue_suffix
 
 router = APIRouter(prefix="/search", tags=["search"])
 
+# Candidates pulled from ComicVine per search (two of its 25-result pages)
+# before ranking; its own order buries English series under translations.
+METADATA_CANDIDATES = 50
+
 
 @router.get("/metadata", response_model=list[MetadataResult])
 async def search_metadata(q: str, session: AsyncSession = Depends(get_session)):
     await registry.apply_settings(session)  # configures the ComicVine key
+    # ComicVine treats a trailing year ("secret wars 2015") as title text and
+    # favours "Free Comic Book Day 2015"; search the title, rank by the year.
+    title_query, _ = split_query_year(q)
     try:
-        results = await comicvine.search(q)
+        results = rank_results(q, await comicvine.search(title_query, limit=METADATA_CANDIDATES))
     except ComicVineError as exc:
         raise HTTPException(400, str(exc)) from exc
     in_library = {
