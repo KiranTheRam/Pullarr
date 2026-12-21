@@ -400,6 +400,7 @@ def test_variant_labels_match_exactly_in_scan_and_pack_import(tmp_path, label, m
     root.mkdir()
     result = import_payload(payload, series(), tracked, root, DEFAULT_TEMPLATE)
     variant = next(item for item in result if item.issue is tracked[1])
+    assert variant.status == "imported" and variant.dest.is_relative_to(root)
     assert variant.dest.name == f"Saga #{label}.cbz"
     assert variant.covered == [tracked[1]]
 

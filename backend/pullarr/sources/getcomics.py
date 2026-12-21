@@ -46,6 +46,9 @@ _limiter = RateLimiter(rate=1, per_seconds=2)
 SEARCH_PAGES = 2  # result pages fetched per series query (20 posts/page)
 
 SIZE_RE = re.compile(r"Size\s*:\s*([\d.,]+\s*[KMGT]?B)", re.I)
+# The card excerpt's "Language : English | Year : 2016 | Size : 41 MB".
+CARD_YEAR_RE = re.compile(r"\bYear\s*:\s*((?:19|20)\d{2})\b(?!\s*[-–—/]\s*\d)", re.I)
+YEAR_SPAN_RE = re.compile(r"(?:19|20)\d{2}\s*[-–—/]\s*\d{2,4}\b")
 
 
 @dataclass
@@ -152,8 +155,17 @@ def parse_search_page(html: str, base_url: str) -> list[SourceRelease]:
             continue
         # the excerpt's "Size :" marker sits in invalidly-nested <p> tags that
         # parsers relocate, so read it from the whole card's text
-        m = SIZE_RE.search(article.get_text(" ", strip=True))
+        card_text = article.get_text(" ", strip=True)
+        m = SIZE_RE.search(card_text)
         size_text = m.group(1).strip() if m else ""
+        year = parse_year(title)
+        if year is None and not YEAR_SPAN_RE.search(title):
+            # Older posts leave the year out of the title ("New Avengers #10"
+            # is the 2016 series); without it the year guard cannot tell
+            # same-titled runs apart. Titles with a span ("(2013-2015)") keep
+            # no single year rather than a misleading one.
+            card_year = CARD_YEAR_RE.search(card_text)
+            year = int(card_year[1]) if card_year else None
         posted_at = None
         time_el = article.find("time")
         if time_el is not None and time_el.get("datetime"):
@@ -182,7 +194,7 @@ def parse_search_page(html: str, base_url: str) -> list[SourceRelease]:
             issue_number=issue,
             issue_end=issue_end,
             volume_number=volume,
-            year=parse_year(title),
+            year=year,
             size_text=size_text,
             posted_at=posted_at,
         ))

@@ -1,9 +1,12 @@
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 import pytest
 import respx
 
+from pullarr.models import Issue
+from pullarr.util import release_covers_issue
 from pullarr.sources.getcomics import (
     GetComicsSource,
     main_server_links,
@@ -23,6 +26,28 @@ def load(name: str) -> str:
 
 class TestParseSearchPage:
     """Against a real getcomics.org search results page (?s=absolute+batman)."""
+
+    def test_card_year_rejects_same_number_from_later_run(self):
+        html = """
+        <article><h1 class="post-title"><a href="/marvel/new-avengers-10/">New Avengers #10</a></h1>
+        <p>Language : English | Year :&nbsp;2016 | Size : 41 MB</p></article>
+        """
+        release, = parse_search_page(html, "https://getcomics.org")
+        assert release.year == 2016
+        assert release.size_text == "41 MB"
+        assert not release_covers_issue(release, Issue(number=10, released_at=datetime(2013, 9, 18)))
+        assert release_covers_issue(release, Issue(number=10, released_at=datetime(2016, 4, 20)))
+
+    @pytest.mark.parametrize(("title", "excerpt", "expected"), [
+        ("New Avengers #33 (2015)", "Year : 2016", 2015),
+        ("New Avengers #1 – 28 + Annual (2013-2015)", "Year : 2013", None),
+        ("New Avengers #1 – 28", "Year : 2013 – 2015", None),
+        ("New Avengers #10", "Posted in 2016", None),
+    ])
+    def test_card_year_does_not_override_titles_or_guess_ranges(self, title, excerpt, expected):
+        html = f'<article><h1 class="post-title"><a href="/x/">{title}</a></h1>{excerpt}</article>'
+        release, = parse_search_page(html, "https://getcomics.org")
+        assert release.year == expected
 
     def test_finds_posts(self):
         releases = parse_search_page(load("getcomics_search.html"), "https://getcomics.org")

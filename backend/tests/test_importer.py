@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from pullarr.download.archive import ImportValidationError
+from pullarr.jobs.tasks import _import_result
 from pullarr.library.importer import import_payload
 from pullarr.library.naming import DEFAULT_TEMPLATE
 from pullarr.models import Issue, Series
@@ -152,6 +154,67 @@ class TestImportPayload:
         extras = [item for item in imported if item.status == "unmatched"]
         assert len(extras) == 1
         assert "Free Previews" in extras[0].dest.name
+
+    def test_pack_keeps_owned_issue_and_fills_gaps(self, tmp_path, series, issues):
+        lib = tmp_path / "lib"
+        existing = lib / "Absolute Batman (2024)" / "Absolute Batman #002.cbz"
+        existing.parent.mkdir()
+        make_cbz(existing, pages=3)
+        original = existing.read_bytes()
+        issues[1].downloaded = True
+        issues[1].file_path = str(existing)
+        # A stale database entry must not prevent replacement of a missing file.
+        issues[2].downloaded = True
+        issues[2].file_path = str(existing.with_name("Absolute Batman #003.cbz"))
+        pack = tmp_path / "pack.zip"
+        with zipfile.ZipFile(pack, "w") as zf:
+            for number in range(1, 4):
+                zf.writestr(f"Absolute Batman {number:03}.cbz", cbz_bytes())
+
+        imported = run_import(pack, series, issues, lib, move=True)
+        assert {r.issue.number: r.status for r in imported} == {
+            1: "imported", 2: "kept_existing", 3: "imported",
+        }
+        assert all(r.dest.is_file() for r in imported)
+        assert existing.read_bytes() == original
+        assert _import_result(imported, "Pack", 2) == (
+            False, "2 file(s) from Pack. Kept existing library files for #2",
+        )
+
+    def test_owned_pack_only_needs_attention_if_unmatched_files_remain(self, tmp_path, series, issues):
+        payload = tmp_path / "payload"
+        payload.mkdir()
+        for issue in issues[:2]:
+            preferred = tmp_path / "lib" / f"Preferred {issue.id}.cbz"
+            make_cbz(preferred)
+            issue.downloaded = True
+            issue.file_path = str(preferred)
+            make_cbz(payload / f"Absolute Batman {issue.id:03}.cbz")
+        imported = run_import(payload, series, issues, tmp_path / "lib")
+        assert [r.status for r in imported] == ["kept_existing", "kept_existing"]
+        assert not _import_result(imported, "Pack", 0)[0]
+        make_cbz(payload / "Unidentified extra.cbz")
+        imported = run_import(payload, series, issues, tmp_path / "lib")
+        attention, detail = _import_result(imported, "Pack", 0)
+        assert attention and "1 file(s) need manual matching" in detail
+
+    @pytest.mark.parametrize("owned", [True, False])
+    def test_single_or_untracked_collision_still_blocks_import(self, tmp_path, series, issues, owned):
+        lib = tmp_path / "lib"
+        existing = lib / "Absolute Batman (2024)" / "Absolute Batman #002.cbz"
+        existing.parent.mkdir()
+        make_cbz(existing, pages=3)
+        payload = tmp_path / "payload"
+        payload.mkdir()
+        make_cbz(payload / "Absolute Batman 002.cbz")
+        if owned:
+            issues[1].downloaded = True
+            issues[1].file_path = str(existing)
+        else:
+            make_cbz(payload / "Absolute Batman 001.cbz")
+        with pytest.raises(ImportValidationError, match="already exists with different content"):
+            run_import(payload, series, issues, lib)
+        assert list(existing.parent.iterdir()) == [existing]
 
     def test_hash_range_title_covers_span(self, tmp_path, series, issues):
         payload = tmp_path / "payload"
