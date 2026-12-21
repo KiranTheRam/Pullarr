@@ -71,15 +71,10 @@ async def update_settings(
         await settings_service.set_many(session, to_save)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    # apply a changed monitor interval immediately (no restart needed)
-    if "monitor_interval_minutes" in to_save:
-        from ..jobs.scheduler import reschedule_monitor
-
-        try:
-            reschedule_monitor(settings_service.parse_monitor_interval(to_save["monitor_interval_minutes"]))
-        except ValueError:
-            pass
-    return await get_settings(session)
+    from ..jobs.scheduler import apply_schedule
+    saved = await get_settings(session)
+    apply_schedule(saved)
+    return saved
 
 
 @router.post("/webhook/test")

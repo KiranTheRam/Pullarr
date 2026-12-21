@@ -99,6 +99,7 @@ class Series(Base):
     monitored: Mapped[bool] = mapped_column(Boolean, default=True)
     monitor_mode: Mapped[str] = mapped_column(String, default="all")
     monitor_from: Mapped[float | None] = mapped_column(Float, nullable=True)
+    search_offset: Mapped[int] = mapped_column(Integer, default=0)
     last_monitored_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     root_folder_id: Mapped[int | None] = mapped_column(ForeignKey("root_folders.id"), nullable=True)
     folder_name: Mapped[str] = mapped_column(String, default="")

@@ -31,6 +31,8 @@ from ..util import (
     parse_issue_range,
     parse_volume_number,
     parse_year,
+    publication_span,
+    release_title_matches,
     rl_request,
     strip_issue_suffix,
 )
@@ -136,7 +138,8 @@ def bundle_release(bundle: CollectionBundle, parent: SourceRelease) -> SourceRel
         source_name="getcomics", external_id=f"{parent.url}#pullarr-bundle={bundle.key}",
         url=parent.url, title=title, issue_number=span[0] if span else number,
         issue_end=span[1] if span else None, volume_number=volume,
-        year=int(year[1]) if year else None, size_text=size[1] if size else "",
+        year=int(year[1]) if year else None, year_span=publication_span(title),
+        size_text=size[1] if size else "",
         posted_at=parent.posted_at,
     )
 
@@ -159,13 +162,18 @@ def parse_search_page(html: str, base_url: str) -> list[SourceRelease]:
         m = SIZE_RE.search(card_text)
         size_text = m.group(1).strip() if m else ""
         year = parse_year(title)
+        year_span = publication_span(title)
         if year is None and not YEAR_SPAN_RE.search(title):
             # Older posts leave the year out of the title ("New Avengers #10"
             # is the 2016 series); without it the year guard cannot tell
             # same-titled runs apart. Titles with a span ("(2013-2015)") keep
             # no single year rather than a misleading one.
-            card_year = CARD_YEAR_RE.search(card_text)
-            year = int(card_year[1]) if card_year else None
+            card_span = re.search(r"\bYear\s*:\s*((?:19|20)\d{2}\s*[-–—/]\s*(?:19|20)\d{2})\b", card_text, re.I)
+            if card_span:
+                year_span = publication_span(f"({card_span[1]})")
+            else:
+                card_year = CARD_YEAR_RE.search(card_text)
+                year = int(card_year[1]) if card_year else None
         posted_at = None
         time_el = article.find("time")
         if time_el is not None and time_el.get("datetime"):
@@ -195,6 +203,7 @@ def parse_search_page(html: str, base_url: str) -> list[SourceRelease]:
             issue_end=issue_end,
             volume_number=volume,
             year=year,
+            year_span=year_span,
             size_text=size_text,
             posted_at=posted_at,
         ))
@@ -352,18 +361,7 @@ class GetComicsSource(DDLSource):
 
     @staticmethod
     def _belongs_to_series(release: SourceRelease, wanted: str) -> bool:
-        parsed = normalize_title(strip_issue_suffix(release.title))
-        if parsed == wanted:
-            return True
-        if release.issue_number is not None:
-            return False
-        # Collected editions normally retain the base title and append a
-        # volume/format/subtitle. Keep the prefix boundary strict so similarly
-        # named series do not bleed into one another.
-        return any(
-            parsed == f"{wanted} {marker}" or parsed.startswith(f"{wanted} {marker} ")
-            for marker in ("vol", "volume", "tpb", "hc", "hardcover", "omnibus")
-        )
+        return release_title_matches(release.title, {wanted})
 
     async def search_releases(self, query: str) -> list[SourceRelease]:
         return await self._expand_collections(await self._search_pages(query, pages=1))

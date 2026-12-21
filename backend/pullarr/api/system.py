@@ -6,9 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import __version__
 from ..db import get_session
-from ..models import Issue, Download, DownloadStatus, Job, JobStatus, RootFolder, Series
+from ..models import Issue, Download, DownloadStatus, Job, JobStatus, RootFolder, Series, utcnow
 from ..schemas import JobOut, RootFolderIn, RootFolderOut, SystemStatus, WantedItemOut
-from ..util import is_released
 
 router = APIRouter(tags=["system"])
 
@@ -37,6 +36,13 @@ async def system_status(session: AsyncSession = Depends(get_session)):
         downloaded_count=int(downloaded),
         queue_count=queue_count,
     )
+
+
+@router.get("/system/schedule")
+async def schedule():
+    from ..jobs.scheduler import schedule_status
+
+    return schedule_status()
 
 
 @router.get("/jobs", response_model=list[JobOut])
@@ -69,6 +75,7 @@ async def list_jobs(
 async def wanted(
     limit: int = 100,
     scope: str = "automatic",
+    offset: int = 0,
     session: AsyncSession = Depends(get_session),
 ):
     if scope not in {"automatic", "missing", "future"}:
@@ -77,21 +84,21 @@ async def wanted(
         select(Issue, Series.title, Series.cover_url, Series.monitored)
         .join(Series, Issue.series_id == Series.id)
         .where(Issue.downloaded == False)  # noqa: E712
-        .order_by(Series.title, Issue.number)
+        .order_by(Series.title, Series.id, Issue.number, Issue.id)
     )
     if scope in {"automatic", "future"}:
         query = query.where(
             Issue.monitored == True,  # noqa: E712
             Series.monitored == True,  # noqa: E712
         )
-    result = await session.execute(query)
+    now = utcnow()
+    if scope == "future":
+        query = query.where(Issue.released_at > now)
+    else:
+        query = query.where(Issue.released_at.is_(None) | (Issue.released_at <= now))
+    result = await session.execute(query.offset(max(0, offset)).limit(max(1, limit)))
     items: list[WantedItemOut] = []
     for ch, title, cover, series_monitored in result.all():
-        released = is_released(ch.released_at)
-        if scope == "future" and released:
-            continue
-        if scope != "future" and not released:
-            continue
         items.append(WantedItemOut(
             issue_id=ch.id,
             series_id=ch.series_id,
@@ -105,8 +112,6 @@ async def wanted(
             series_monitored=series_monitored,
             issue_monitored=ch.monitored,
         ))
-        if len(items) >= limit:
-            break
     return items
 
 

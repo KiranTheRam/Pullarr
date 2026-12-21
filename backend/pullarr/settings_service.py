@@ -47,6 +47,7 @@ DEFAULTS: dict[str, str] = {
     # Sources on/off
     "source_getcomics_enabled": "true",
     # Jobs
+    "monitor_enabled": "true",
     "monitor_interval_minutes": "60",
     "finished_series_check_days": "7",
     "download_retry_attempts": "4",
@@ -111,6 +112,8 @@ def validate_updates(values: dict[str, str]) -> dict[str, str]:
         elif key == "torrent_query_templates":
             from .sources.queries import validate_templates
             validate_templates(value, required=True)
+        elif key == "monitor_enabled" and value not in {"true", "false"}:
+            raise ValueError("Automatic monitoring must be true or false")
         elif key == "monitor_interval_minutes":
             value = str(parse_monitor_interval(value))
         elif key == "quarantine_retention_days":

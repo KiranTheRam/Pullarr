@@ -8,7 +8,7 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
-from .filename import parse_filename
+from .filename import normalize_issue_label, parse_filename
 
 log = logging.getLogger(__name__)
 
@@ -372,7 +372,7 @@ def natural_key(text: str) -> tuple[tuple[int | str, ...], str]:
     return parts, text
 
 
-def standalone_issue_for_release(series, title: str):
+def standalone_issue_for_release(series, title: str, *, year: int | None = None):
     """Resolve an unnumbered book only against a complete, single-book series.
 
     A newly announced series may also have one issue, so require standalone
@@ -400,11 +400,29 @@ def standalone_issue_for_release(series, title: str):
     wanted.update(normalize_title(t) for t in (series.alt_titles or "").split("\n") if t)
     if normalize_title(strip_issue_suffix(title)) not in wanted:
         return None
-    year = parse_year(title)
+    year = parse_year(title) or year
     expected_year = issue.released_at.year if issue.released_at else series.year
     if year is None or expected_year is None or abs(year - expected_year) > 1:
         return None
     return issue
+
+
+_PUBLICATION_SPAN = re.compile(r"\(((?:19|20)\d{2})\s*[-–—/]\s*((?:19|20)\d{2})\)")
+
+
+def publication_span(text: str) -> tuple[int, int] | None:
+    match = _PUBLICATION_SPAN.search(text)
+    if match and int(match[1]) <= int(match[2]):
+        return int(match[1]), int(match[2])
+    return None
+
+
+def year_distance(issue, year: int | None, span: tuple[int, int] | None = None) -> int | None:
+    """Distance to the nearest publication year, or no evidence."""
+    if not issue.released_at or (span is None and year is None):
+        return None
+    first, last = span or (year, year)
+    return max(first - issue.released_at.year, issue.released_at.year - last, 0)
 
 
 def release_covers_issue(release, issue, series=None) -> bool:
@@ -417,11 +435,7 @@ def release_covers_issue(release, issue, series=None) -> bool:
     other, so a relaunch reusing the same numbers (a later series' "#73")
     can't satisfy an older series' #73.
     """
-    if (
-        release.year is not None
-        and issue.released_at is not None
-        and abs(release.year - issue.released_at.year) > 1
-    ):
+    if (year_distance(issue, release.year, release.year_span) or 0) > 1:
         return False
     if not release_matches_edition(release.title, issue, series):
         return False
@@ -430,11 +444,11 @@ def release_covers_issue(release, issue, series=None) -> bool:
     issue_is_variant = bool(display) and _PLAIN_LABEL.fullmatch(display) is None
     release_is_variant = label is not None and _PLAIN_LABEL.fullmatch(label) is None
     if issue_is_variant or release_is_variant:
-        return label == display
+        return bool(label) and normalize_issue_label(label) == normalize_issue_label(display)
     if release.issue_number is None:
         if series is None:
             return False
-        standalone = standalone_issue_for_release(series, release.title)
+        standalone = standalone_issue_for_release(series, release.title, year=release.year)
         if standalone is not None:
             return standalone is issue or standalone.id == issue.id
         # A trade line tracked as issues: "Vol. 1 – 4 (TPB)" covers entries 1-4.

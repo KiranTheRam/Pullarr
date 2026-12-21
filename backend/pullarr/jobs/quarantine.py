@@ -132,6 +132,6 @@ async def expire_quarantine(session: AsyncSession) -> int:
     return count
 
 
-async def cleanup_quarantine() -> None:
+async def cleanup_quarantine() -> int:
     async with session_scope() as session:
-        await expire_quarantine(session)
+        return await expire_quarantine(session)

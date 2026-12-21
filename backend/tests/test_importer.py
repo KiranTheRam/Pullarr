@@ -266,6 +266,13 @@ class TestImportPayload:
         assert r.issue is issues[4]
         assert r.dest.name == "Absolute Batman #005.cbz"
 
+    @pytest.mark.parametrize("label", ["#999", "#1A"])
+    def test_force_issue_cannot_override_untracked_number(self, tmp_path, series, issues, label):
+        src = tmp_path / f"Absolute Batman {label}.cbz"
+        make_cbz(src)
+        result, = run_import(src, series, issues, tmp_path / "lib", force_issue=issues[0])
+        assert result.status == "unmatched" and not result.covered
+
     def test_force_issue_ignored_when_name_matches(self, tmp_path, series, issues):
         payload = tmp_path / "payload"
         payload.mkdir()

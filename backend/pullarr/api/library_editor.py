@@ -10,13 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ..db import get_session
-from ..jobs.service import create_job
+from ..jobs.service import create_job, series_busy
 from ..jobs.tasks import refresh_series_full
 from ..library.move import (MoveError, finish_move, moved_paths, prepare_move,
                             rebase_file_paths, undo_move)
 from ..library.work import run_library_work
-from ..models import (Download, DownloadStatus, Job, JobKind, JobStatus, RootFolder,
-                      Series, SeriesFolder)
+from ..models import JobKind, RootFolder, Series, SeriesFolder
 from ..monitoring import apply_mode, issue_wanted
 from ..schemas import SeriesBulkEditIn, SeriesBulkIn, SeriesBulkRefreshIn
 from .series import remove_series_record
@@ -32,24 +31,11 @@ async def _load(session: AsyncSession, series_id: int) -> Series | None:
     ).where(Series.id == series_id))).scalar_one_or_none()
 
 
-async def _busy(session: AsyncSession, series_id: int) -> bool:
-    active_download = (await session.execute(select(Download.id).where(
-        Download.series_id == series_id,
-        Download.status.in_([DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING,
-                            DownloadStatus.IMPORTING]),
-    ).limit(1))).scalar_one_or_none()
-    active_job = (await session.execute(select(Job.id).where(
-        Job.series_id == series_id,
-        Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
-    ).limit(1))).scalar_one_or_none()
-    return active_download is not None or active_job is not None
-
-
 async def _change_root(session: AsyncSession, series: Series, root: RootFolder,
                        move_files: bool) -> bool:
     if series.root_folder is None:
         raise MoveError("Series has no current root folder")
-    if await _busy(session, series.id):
+    if await series_busy(session, series.id):
         raise MoveError("Downloads or a series job are in progress")
     old_root = Path(series.root_folder.path)
     source, destination, relative = moved_paths(series, Path(root.path))
@@ -159,7 +145,7 @@ async def delete_series_bulk(body: SeriesBulkIn, session: AsyncSession = Depends
         series = await session.get(Series, series_id)
         if series is None:
             continue
-        if await _busy(session, series_id):
+        if await series_busy(session, series_id):
             result["problems"].append({"series_id": series_id,
                                        "title": series.title,
                                        "detail": "Downloads or a series job are in progress"})

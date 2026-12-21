@@ -36,9 +36,12 @@ def search_queries(series, issue, values: dict[str, str]) -> list[str]:
     ))
 
 
-async def search_variants(indexer, queries):
+async def search_variants(indexer, queries, *, accept=None):
+    """Stop on usable results. An unrelated hit must not suppress later templates."""
     for query in queries:
         results = await indexer.search(query)
+        if accept is not None:
+            results = [r for r in results if accept(r)]
         if results:
             return results
     return []

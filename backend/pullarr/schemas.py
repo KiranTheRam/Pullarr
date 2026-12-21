@@ -206,6 +206,7 @@ class ReleaseOut(BaseModel):
     magnet: str = ""  # magnet URI or HTTP(S) torrent-file URL
     size_text: str = ""
     year: int | None = None
+    year_span: tuple[int, int] | None = None
     posted_at: datetime | None = None
     size_bytes: int = 0
     seeders: int = 0

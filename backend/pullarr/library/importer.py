@@ -396,6 +396,10 @@ def _import_payload(
         force_issue is not None
         and len(media_files) == 1
         and issue_has_editions(force_issue, additional_editions(media_files[0].editions, series, len(issues)))
+        # Unknown names can use the requested issue. A conflicting number
+        # or untracked variant is evidence against that assignment.
+        and not media_files[0].metadata_number
+        and media_files[0].issue_number is None
         and not (media_files[0].coverage and (
             media_files[0].coverage.ambiguous or media_files[0].coverage.is_range
             or media_files[0].coverage.volume
