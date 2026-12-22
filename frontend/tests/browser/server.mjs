@@ -50,7 +50,13 @@ createServer(async (request, response) => {
     if (endpoint === "/calendar") data = [{ series_id: 1, series_title: title, issue_id: 1, issue_number: "36", issue_title: issue.title, released_at: new Date().toISOString(), downloaded: false }];
     if (endpoint === "/settings") data = { source_priority: "getcomics", metron_enabled: "false", torznab_indexers: JSON.stringify([{ id: "test", name: "Prowlarr", url: path, api_key: "", categories: "7030", enabled: true, search_type: "search" }]) };
     if (endpoint === "/sources") data = ["getcomics"];
-    if (endpoint === "/search/metadata") data = [{ ...series, provider: "comicvine", provider_id: "1", genres: ["Super-Hero"], in_library: false }];
+    if (endpoint === "/search/metadata") {
+      const book = { ...series, title: "X", provider: "comicvine", genres: [], status: "unknown" };
+      data = url.searchParams.get("q") === "X" ? [
+        { ...book, publisher: "Dark Horse Comics", year: 1994, provider_id: "12", in_library: true, library_id: 1 },
+        { ...book, publisher: "Small Press", year: 2013, provider_id: "13", in_library: false },
+      ] : [{ ...series, provider: "comicvine", provider_id: "1", genres: ["Super-Hero"], in_library: false }];
+    }
     if (endpoint === "/search/releases") data = { releases: [{ kind: "ddl", source_name: "getcomics", title: title.repeat(3), url: "https://example.com/release", size_text: "100 MB", external_id: "test" }], warnings: [] };
     if (endpoint === "/series/1/files") data = [{ path, name: path, covered_count: 0, matched_issue_id: null, issue_number: null, volume_number: null }];
     if (endpoint === "/series/1/rename") data = [{ issue_ids: [1], current_path: path, current_name: path, new_path: path, new_name: path + "-new.cbz", conflict: false }];

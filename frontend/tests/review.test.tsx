@@ -393,3 +393,53 @@ test("monitor preview starts, reports a conflict and can be stopped", async () =
   await screen.findByRole("button", { name: /Stopping after this series/ });
   expect(vi.mocked(api.post).mock.calls.at(-1)?.[0]).toBe("/system/monitor/runs/4/cancel");
 });
+
+test("a one-letter search can be filtered and existing editions open the library", async () => {
+  const { default: AddSeries } = await import("../src/pages/AddSeries");
+  const book = { provider: "comicvine", title: "X", genres: [], status: "unknown", publisher: "Dark Horse Comics" };
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/rootfolders" ? [{ id: 1, path: "/comics" }] : [
+    { ...book, provider_id: "103", year: 1994, in_library: true, library_id: 42 },
+    { ...book, provider_id: "104", year: 2013, total_issues: 1 },
+    { ...book, provider_id: "105", year: 1992, publisher: "Other" },
+  ]);
+  mount(<AddSeries />, "/add");
+  const user = userEvent.setup();
+  const input = screen.getByRole("searchbox");
+  await user.type(input, " X {Enter}");
+  await screen.findByText("3 of 3 results");
+  expect(api.get).toHaveBeenCalledWith("/search/metadata?q=X");
+  expect(screen.getByRole("link", { name: /Open in library/ }).getAttribute("href")).toBe("/series/42");
+  await user.selectOptions(screen.getByLabelText("Filter by publisher"), "Dark Horse Comics");
+  await user.selectOptions(screen.getByLabelText("Filter by start year"), "1992");
+  await screen.findByText("No results match these filters");
+  await user.click(screen.getByText("Clear filters"));
+  await screen.findByText("1 issue");
+  expect(screen.queryByText("unknown")).toBeNull();
+  expect(api.get).toHaveBeenCalledTimes(2);
+  await user.click(screen.getByRole("button", { name: /2013/ }));
+  await screen.findByRole("dialog");
+  expect(api.post).toHaveBeenCalledWith("/library/folder-preview", expect.objectContaining({ year: 2013 }));
+});
+
+test("out-of-run trades are opt-in and excluded from the default bulk selection", async () => {
+  const { InteractiveSearch } = await import("../src/pages/SeriesDetail");
+  const pack = { kind: "ddl", source_name: "getcomics", title: "New Avengers Vol. 3 #1–33", external_id: "a", issue_number: 1, issue_end: 33, volume_number: 3 };
+  const trade = { ...pack, title: "New Avengers Vol. 2 (2026)", issue_number: null, issue_end: null, external_id: "b", outside_run: true };
+  vi.mocked(api.get).mockResolvedValue({ releases: [pack, trade], warnings: [] });
+  const user = userEvent.setup();
+  mount(<InteractiveSearch seriesId={2} title="New Avengers" onClose={() => {}} />);
+  const toggle = await screen.findByRole("checkbox", { name: /Show releases outside/ });
+  expect(screen.queryByText("TPB")).toBeNull();
+  await user.click(screen.getByText("Select all"));
+  await screen.findByText("1 selected");
+  await user.click(toggle);
+  await screen.findByText("Outside run dates");
+  expect((screen.getByLabelText("Select " + trade.title) as HTMLInputElement).checked).toBe(false);
+  await user.click(screen.getByText("Select all"));
+  await screen.findByText("2 selected");
+  await user.click(toggle);
+  await screen.findByText("1 selected");
+  await user.click(screen.getByText("Grab selected"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledWith("/queue/grab", expect.objectContaining({ external_id: "a" }));
+});
