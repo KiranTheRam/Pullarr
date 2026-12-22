@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import settings_service
 from ..metadata.comicvine import provider as comicvine_provider
 from ..metadata.metron import provider as metron_provider
+from . import suwayomi
 from .base import DDLSource, TorrentIndexer
 from .getcomics import source as getcomics_source
 
@@ -30,18 +31,32 @@ async def apply_settings(session: AsyncSession) -> dict[str, str]:
     return values
 
 
+def configured_ddl_sources(values: dict[str, str]) -> dict[str, DDLSource]:
+    """Every DDL source that exists under these settings, enabled or not: the
+    built-in ones, then the user's Suwayomi sources."""
+    return {
+        **DDL_SOURCES,
+        **{src.name: src for src in suwayomi.configured_sources(values, enabled_only=False)},
+    }
+
+
+def _enabled(values: dict[str, str]) -> dict[str, DDLSource]:
+    return {
+        **{name: src for name, src in DDL_SOURCES.items()
+           if values.get(f"source_{name}_enabled") == "true"},
+        **{src.name: src for src in suwayomi.configured_sources(values)},
+    }
+
+
+def is_source_enabled(values: dict[str, str], name: str) -> bool:
+    return name in _enabled(values)
+
+
 def enabled_ddl_sources(values: dict[str, str]) -> list[DDLSource]:
-    order = [s.strip() for s in values["source_priority"].split(",") if s.strip()]
-    sources = [
-        DDL_SOURCES[name]
-        for name in order
-        if name in DDL_SOURCES and values.get(f"source_{name}_enabled") == "true"
-    ]
-    # include any enabled source missing from the priority string
-    for name, src in DDL_SOURCES.items():
-        if src not in sources and values.get(f"source_{name}_enabled") == "true":
-            sources.append(src)
-    return sources
+    enabled = _enabled(values)
+    order = dict.fromkeys(s.strip() for s in values["source_priority"].split(",") if s.strip())
+    # then any enabled source missing from the priority string
+    return [enabled[name] for name in [*order, *(n for n in enabled if n not in order)] if name in enabled]
 
 
 def enabled_torrent_indexers(values: dict[str, str]) -> list[TorrentIndexer]:

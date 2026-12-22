@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { sourceLabel } from "../sources";
 import type { HistoryItem, JobItem, QueueItem } from "../api/types";
 import { EmptyState, QueryError, Spinner, statusPill, Toolbar } from "../components/common";
 
@@ -133,7 +134,7 @@ function Queue() {
                 {item.status === "needs_attention" && <div className="filepath">Map the downloaded files, then mark this item resolved.</div>}
                 {item.error && <div className="filepath">{item.error}</div>}
               </td>
-              <td className="cell-source">{item.source_name}</td>
+              <td className="cell-source">{sourceLabel(item.source_name)}</td>
               <td className="cell-type">
                 <span className={`pill ${item.kind === "torrent" ? "orange" : "blue"}`}>
                   {item.kind === "torrent" && item.torrent_client === "transmission" ? "Transmission" : item.kind}
@@ -196,7 +197,7 @@ function History() {
         <td className="cell-event"><span className={`pill ${statusPill[ev.event] ?? "gray"}`}>{ev.event}</span></td>
         <td className="cell-series">{ev.series_id ? <Link to={`/series/${ev.series_id}`}>{ev.series_title}</Link> : ev.series_title}</td>
         <td className="cell-detail" style={{ color: "var(--text-dim)", overflowWrap: "anywhere" }}>{ev.detail}</td>
-        <td className="cell-source">{ev.source_name}</td><td className="cell-date">{new Date(ev.created_at).toLocaleString()}</td>
+        <td className="cell-source">{sourceLabel(ev.source_name)}</td><td className="cell-date">{new Date(ev.created_at).toLocaleString()}</td>
       </tr>)}</tbody>
     </DataTable>}
     <PageControls offset={offset} next={(data?.length ?? 0) > PAGE_SIZE} pending={isFetching} setOffset={setOffset} />
@@ -230,7 +231,7 @@ function FailedDownloads() {
       <thead><tr><th>Release</th><th>Failure</th><th>Attempts</th><th>Date</th><th></th></tr></thead>
       <tbody>{data.slice(0, PAGE_SIZE).map((item) => (
         <tr key={item.id}>
-          <td>{item.title || item.series_title}<div className="filepath">{item.source_name}</div></td>
+          <td>{item.title || item.series_title}<div className="filepath">{sourceLabel(item.source_name)}</div></td>
           <td><span className="pill red">{item.error_code || "failed"}</span> {item.error}</td>
           <td>{item.attempt_count}</td>
           <td>{new Date(item.created_at).toLocaleString()}</td>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { sourceLabel } from "../sources";
 import type { MonitorItem, MonitorRun, MonitorRunDetail } from "../api/types";
 import DataTable from "./DataTable";
 import { QueryError, Spinner, statusPill } from "./common";
@@ -39,7 +40,7 @@ function RunDetail({ run }: { run: MonitorRunDetail }) {
         <td><SeriesLink item={item} /></td>
         <td>{issueList(grab.issues)}</td>
         <td>{grab.title}</td>
-        <td>{grab.source}{grab.kind === "torrent" ? " (torrent)" : ""}</td>
+        <td>{sourceLabel(grab.source)}{grab.kind === "torrent" ? " (torrent)" : ""}</td>
       </tr>)}</tbody>
     </DataTable> : finished && <p>{run.preview ? "Nothing would be downloaded." : "Nothing was queued."}</p>}
     {problems.length > 0 && <><h3>Problems</h3><Reasons items={problems} field="problems" /></>}

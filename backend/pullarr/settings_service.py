@@ -46,6 +46,14 @@ DEFAULTS: dict[str, str] = {
     "transmission_enabled": "false",
     # Sources on/off
     "source_getcomics_enabled": "true",
+    # Suwayomi-Server: extension sources the user picked from it, as JSON
+    # [{"id", "name", "enabled", "auto_link"}]. Each acts as its own source
+    # named suwayomi:<id> (see sources/suwayomi.py).
+    "suwayomi_url": "",
+    "suwayomi_auth": "none",
+    "suwayomi_username": "",
+    "suwayomi_password": "",
+    "suwayomi_sources": "[]",
     # Jobs
     "monitor_enabled": "true",
     "monitor_interval_minutes": "60",
@@ -72,7 +80,7 @@ DEFAULTS: dict[str, str] = {
 
 SECRET_KEYS = {
     "comicvine_api_key", "metron_password", "qbittorrent_password", "webhook_secret",
-    "kavita_api_key", "transmission_password",
+    "kavita_api_key", "transmission_password", "suwayomi_password",
 }
 
 
@@ -192,6 +200,10 @@ async def set_many(session: AsyncSession, values: dict[str, str]) -> None:
         from .kavita import validate_settings as validate_kavita
 
         validate_kavita({**await get_all(session), **cleaned})
+    if any(key.startswith("suwayomi_") for key in cleaned):
+        from .sources.suwayomi import validate_settings as validate_suwayomi
+
+        validate_suwayomi({**await get_all(session), **cleaned})
     for key, value in cleaned.items():
         row = await session.get(Setting, key)
         if row is None:

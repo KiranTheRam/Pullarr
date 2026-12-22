@@ -50,10 +50,11 @@ from . import monitor_runs
 from .quarantine import QUARANTINE_PATH_PREFIX, quarantine_payload, staging_dir
 from .service import series_lock, update_job
 from ..sources import registry
-from ..sources.base import SourceRelease
+from ..sources.base import SourceRelease, background_check
 from ..util import (
     collected_volume_span,
     error_chain,
+    failure_reason,
     is_collected_entry,
     is_transient_error,
     is_released,
@@ -273,7 +274,7 @@ async def link_sources(
     wanted = release_title_keys(*titles)
     for src in registry.enabled_ddl_sources(values):
         key = (series.id, src.name)
-        if (src.name in linked or source_cooldown_remaining(src.name)
+        if (src.name in linked or not src.auto_link or source_cooldown_remaining(src.name)
                 or _link_retry_at.get(key, 0) > time.monotonic()):
             continue
         match = None
@@ -291,14 +292,14 @@ async def link_sources(
                 log.debug("source %s linking failed (%s)", src.name, type(exc).__name__)
                 search_failed = True
                 break
-            for cand in candidates:
-                cand_titles = release_title_keys(cand.title, *cand.alt_titles)
-                if wanted & cand_titles:
-                    match = cand
-                    break
+            match = src.match_series(candidates, wanted, series, unattended=True)
             if match:
                 break
         if search_failed:
+            continue
+        if match is None and src.complete_listing:
+            # A title isn't a listing. The site may add the series later.
+            _link_retry_at[key] = time.monotonic() + 24 * 60 * 60
             continue
         _link_retry_at.pop(key, None)
         external_id = match.external_id if match else series.title
@@ -603,7 +604,7 @@ async def find_release_for_issue(
         link = links.get(src.name)
         if link is None:
             continue
-        wanted_titles = release_title_keys(*_titles_of(series), link.external_id)
+        wanted_titles = release_title_keys(*_titles_of(series), *src.link_titles(link))
         if source_cooldown_remaining(src.name):
             continue
         try:
@@ -914,7 +915,7 @@ async def _run_direct_attempt(
         return
     series = await _load_series(session, dl.series_id) if dl.series_id else None
     issue = await session.get(Issue, dl.issue_id) if dl.issue_id else None
-    source = registry.DDL_SOURCES.get(dl.source_name)
+    source = registry.configured_ddl_sources(values).get(dl.source_name)
     if series is None or source is None:
         dl.status = DownloadStatus.FAILED
         dl.error = "series/source no longer exists"
@@ -922,7 +923,7 @@ async def _run_direct_attempt(
         await session.commit()
         return
 
-    if values.get(f"source_{dl.source_name}_enabled") != "true":
+    if not registry.is_source_enabled(values, dl.source_name):
         await _record_direct_failure(session, dl, series, issue,
             ValueError("source is disabled; enable it before retrying"), values,
             code_override="source_disabled")
@@ -1492,12 +1493,14 @@ async def grab_missing_issues(
             break
         link = links.get(src.name)
         if link is None:
-            note(f"{src.name}: not linked to this series (use Edit sources to pick its listing)", problem=True)
+            # expected of a fallback that is linked by hand or lacks the series
+            note(f"{src.label}: not linked to this series (use Edit sources to pick its listing)",
+                 problem=not src.complete_listing)
             continue
-        wanted_titles = release_title_keys(*_titles_of(series), link.external_id)
+        wanted_titles = release_title_keys(*_titles_of(series), *src.link_titles(link))
 
         if cooldown := source_cooldown_remaining(src.name):
-            note(f"{src.name}: skipped, pausing for {max(1, round(cooldown / 60))} min after a source error", problem=True)
+            note(f"{src.label}: skipped, pausing for {max(1, round(cooldown / 60))} min after a source error", problem=True)
             continue
         # one series-wide search, then match all wanted numbers
         try:
@@ -1505,7 +1508,7 @@ async def grab_missing_issues(
         except Exception as exc:
             _source_failed(src.name, exc)
             log.debug("monitor: %s list failed (%s)", src.name, type(exc).__name__)
-            note(f"{src.name}: search failed ({type(exc).__name__})", problem=True)
+            note(f"{src.label}: search failed ({failure_reason(exc)})", problem=True)
             continue
         seen = {r.external_id for r in releases}
         missing_before = len(remaining)
@@ -1516,7 +1519,7 @@ async def grab_missing_issues(
 
         # targeted per-issue searches for stragglers (older issues that fell
         # off the recent-posts pages), capped per pass
-        for issue in list(remaining.values())[:straggler_cap]:
+        for issue in [] if src.complete_listing else list(remaining.values())[:straggler_cap]:
             if issue.id not in remaining:  # earlier query found a pack
                 continue
             query = f"{link.external_id} {issue.display_number or f'{issue.number:g}'}"
@@ -1527,9 +1530,9 @@ async def grab_missing_issues(
                 log.debug("monitor: %s search failed (%s)", src.name, type(exc).__name__)
                 # A transient failure must not be repeated for every issue.
                 if source_cooldown_remaining(src.name):
-                    note(f"{src.name}: search failed ({type(exc).__name__}), stopped early", problem=True)
+                    note(f"{src.label}: search failed ({failure_reason(exc)}), stopped early", problem=True)
                     break
-                note(f"{src.name}: issue lookup failed ({type(exc).__name__})", problem=True)
+                note(f"{src.label}: issue lookup failed ({failure_reason(exc)})", problem=True)
                 continue
             seen.update(r.external_id for r in results)
             found = await _grab_matches(session, series, src.name, results,
@@ -1540,16 +1543,16 @@ async def grab_missing_issues(
         if not source_queued:
             skipped = sum((src.name, payload) in failed_releases for payload in seen)
             if skipped:
-                note(f"{src.name}: {skipped} of {len(seen)} releases blocked, recently failed or awaiting "
+                note(f"{src.label}: {skipped} of {len(seen)} releases blocked, recently failed or awaiting "
                      "manual matching. Check Activity → Failed and Queue.")
                 continue
             spent = sum(bool(exhausted.get((src.name, payload), set()) & remaining.keys()) for payload in seen)
             if spent:
-                note(f"{src.name}: {spent} of {len(seen)} releases already downloaded without the missing "
+                note(f"{src.label}: {spent} of {len(seen)} releases already downloaded without the missing "
                      "issues. Use Interactive search on an issue to fetch one again.")
                 continue
             noun = "release" if len(seen) == 1 else "releases"
-            note(f"{src.name}: {len(seen)} {noun} found, none covered the "
+            note(f"{src.label}: {len(seen)} {noun} found, none covered the "
                  f"{missing_before} missing issue{'' if missing_before == 1 else 's'}")
     if indexers:
         from ..sources.queries import search_queries, search_variants
@@ -1656,7 +1659,11 @@ async def monitor_all() -> MonitorResult:
     """Check every monitored series and queue what is missing."""
     async with session_scope() as session:
         run_id = await monitor_runs.start_run(session, preview=False)
-    return await _monitor_pass(run_id, preview=False)
+    token = background_check.set(True)
+    try:
+        return await _monitor_pass(run_id, preview=False)
+    finally:
+        background_check.reset(token)
 
 
 async def preview_monitor(run_id: int) -> None:

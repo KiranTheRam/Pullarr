@@ -25,6 +25,8 @@ from pullarr.sources.base import SourceRelease, SourceSeries
 from pullarr.sources.getcomics import parse_search_page
 from pullarr.util import release_covers_issue
 
+from .stubs import StubSource
+
 
 async def test_schedule_respects_restart_pause_and_unrelated_settings(sessions, monkeypatch):
     monkeypatch.setattr(scheduler, "scheduler", AsyncIOScheduler())
@@ -131,7 +133,7 @@ async def test_library_scan_finishes_after_a_series_load_error(sessions, monkeyp
 
 
 async def test_monitor_rotates_backlog_after_reopening_database(sessions, tmp_path, monkeypatch):
-    source = SimpleNamespace(name="test", list_releases=AsyncMock(return_value=[]),
+    source = StubSource(name="test", list_releases=AsyncMock(return_value=[]),
                              search_releases=AsyncMock(return_value=[]))
     monkeypatch.setattr(tasks.registry, "enabled_ddl_sources", lambda _: [source])
     async with sessions() as session:
@@ -168,7 +170,7 @@ async def test_existing_downloads_gain_an_empty_undelivered_list(sessions):
 
 async def test_unmatched_payload_is_not_downloaded_again(sessions, tmp_path, monkeypatch):
     release = SourceRelease("test", "pack", "Saga #1", issue_number=1)
-    source = SimpleNamespace(name="test", list_releases=AsyncMock(return_value=[release]),
+    source = StubSource(name="test", list_releases=AsyncMock(return_value=[release]),
                              search_releases=AsyncMock(return_value=[release]))
     monkeypatch.setattr(tasks.registry, "enabled_ddl_sources", lambda _: [source])
     async with sessions() as session:
@@ -186,7 +188,7 @@ async def test_unmatched_payload_is_not_downloaded_again(sessions, tmp_path, mon
 
 
 async def test_shared_prefix_does_not_link_a_spinoff(sessions, monkeypatch):
-    source = SimpleNamespace(name="test", search_series=AsyncMock(return_value=[
+    source = StubSource(name="test", search_series=AsyncMock(return_value=[
         SourceSeries("test", "Secret Wars Journal", "Secret Wars Journal"),
     ]))
     monkeypatch.setattr(tasks.registry, "enabled_ddl_sources", lambda _: [source])
@@ -342,7 +344,7 @@ async def saga_pack(sessions, tmp_path, monkeypatch):
     """A post advertising #1-3 whose archive only holds #1 and #2."""
     (tmp_path / "lib").mkdir()
     release = SourceRelease("test", "pack", "Saga #1-3", issue_number=1, issue_end=3)
-    source = SimpleNamespace(name="test", list_releases=AsyncMock(return_value=[release]),
+    source = StubSource(name="test", list_releases=AsyncMock(return_value=[release]),
                              search_releases=AsyncMock(return_value=[]))
     values = {**settings_service.DEFAULTS, "source_test_enabled": "true"}
     monkeypatch.setattr(tasks.registry, "apply_settings", AsyncMock(return_value=values))

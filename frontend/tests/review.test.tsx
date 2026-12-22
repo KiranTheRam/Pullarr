@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { api, browserAuthMode, updateBrowserLogin } from "../src/api/client";
 import Activity from "../src/pages/Activity";
+import { setSuwayomiLabels, sourceLabel } from "../src/sources";
 import Settings from "../src/pages/Settings";
 import { Modal } from "../src/components/common";
 import { SourcesModal } from "../src/components/LibraryTools";
@@ -187,6 +188,41 @@ test("Prowlarr import adds only usable indexers that are not there yet", async (
   expect(saved.map((i: Record<string, string>) => [i.name, i.api_key, i.categories])).toEqual([
     ["Old", "••••••••", "7030"], ["Comics", "prowlarr-key", "7030"], ["Nyaa.si", "prowlarr-key", "7000"],
   ]);
+});
+
+test("Suwayomi sources are added after GetComics and keep their settings when disabled", async () => {
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {
+    source_priority: "getcomics", source_getcomics_enabled: "true",
+    suwayomi_url: "http://suwayomi:4567", suwayomi_auth: "none", suwayomi_sources: "[]",
+  } : []);
+  vi.mocked(api.put).mockImplementation(async (_, body) => body);
+  vi.mocked(api.post).mockResolvedValue({ ok: true, version: "v2.4.2373", warning: "", sources: [
+    { id: "42", name: "Comics (EN)", lang: "en", nsfw: false },
+    { id: "43", name: "Cómics (ES)", lang: "es", nsfw: false },
+  ] });
+  mount(<Settings />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Test and load sources" }));
+  await user.click(await screen.findByRole("button", { name: "Add Comics (EN)" }));
+  expect(screen.queryByRole("button", { name: "Add Cómics (ES)" })).toBeNull(); // another language
+  await user.click(screen.getByLabelText("Link series on Comics (EN) automatically"));
+  await user.click(screen.getByLabelText(/^(Enable|Disable) Comics \(EN\)$/));
+  const rows = [...document.querySelectorAll(".priority-row .priority-name")].map((row) => row.textContent);
+  expect(rows.slice(0, 2)).toEqual(["GetComics", "Comics (EN)"]);
+  await user.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(api.put).toHaveBeenCalled());
+  const body = vi.mocked(api.put).mock.calls[0][1] as Record<string, string>;
+  expect(JSON.parse(body.suwayomi_sources)).toEqual([{ id: "42", name: "Comics (EN)", enabled: false, auto_link: true }]);
+  expect(body.source_getcomics_enabled).toBe("true");
+});
+
+test("Suwayomi sources are shown by name, and by id once removed", () => {
+  setSuwayomiLabels({ "suwayomi:42": "Comics (EN)" });
+  expect(sourceLabel("suwayomi:42")).toBe("Comics (EN) · Suwayomi");
+  expect(sourceLabel("suwayomi:7")).toBe("Suwayomi source 7");
+  expect(sourceLabel("getcomics")).toBe("GetComics");
+  expect(sourceLabel("Nyaa.si")).toBe("Nyaa.si");
+  setSuwayomiLabels({});
 });
 
 test("release search accepts a manual query and grabs torrent files with the issue context", async () => {

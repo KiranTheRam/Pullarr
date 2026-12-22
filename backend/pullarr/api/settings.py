@@ -17,6 +17,9 @@ from ..schemas import (
     MetronTestIn,
     ProwlarrImportIn,
     ProwlarrIndexerOut,
+    SuwayomiSourceOut,
+    SuwayomiTestIn,
+    SuwayomiTestOut,
     TorrentClientTestIn,
     WebhookTestIn,
 )
@@ -33,6 +36,7 @@ SECRET_DESTINATIONS = {
     "kavita_api_key": ("kavita_url",),
     "qbittorrent_password": ("qbittorrent_url", "qbittorrent_username"),
     "transmission_password": ("transmission_url", "transmission_username"),
+    "suwayomi_password": ("suwayomi_url", "suwayomi_username"),
 }
 
 
@@ -93,6 +97,39 @@ async def webhook_test(body: WebhookTestIn, session: AsyncSession = Depends(get_
     if not ok:
         raise HTTPException(400, "Webhook endpoint rejected the test event or is unreachable")
     return {"ok": True}
+
+
+@router.post("/suwayomi/test", response_model=SuwayomiTestOut)
+async def suwayomi_test(body: SuwayomiTestIn, session: AsyncSession = Depends(get_session)):
+    """Verify the connection and return the sources installed in Suwayomi, so
+    the settings page can offer them as Pullarr sources."""
+    from ..sources import suwayomi
+
+    password = body.password
+    if password == MASK:
+        password = retained_secret(await settings_service.get_all(session), "suwayomi_password", {
+            "suwayomi_url": body.url, "suwayomi_username": body.username,
+        })
+    try:
+        suwayomi.validate_url(body.url)
+        if body.auth not in suwayomi.AUTH_MODES:
+            raise ValueError("Unknown Suwayomi login type")
+        client = suwayomi.SuwayomiClient(
+            suwayomi.Connection(body.url, body.auth, body.username, password))
+        version = await client.server_version()
+        found = await client.list_sources()
+    except (suwayomi.SuwayomiError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return SuwayomiTestOut(
+        ok=True, version=version, warning=suwayomi.version_warning(version),
+        sources=[
+            SuwayomiSourceOut(
+                id=str(s["id"]), name=str(s.get("displayName") or s.get("name") or s["id"]),
+                lang=str(s.get("lang") or ""), nsfw=s.get("contentWarning") == "NSFW",
+            )
+            for s in found
+        ],
+    )
 
 
 @router.post("/prowlarr/indexers", response_model=list[ProwlarrIndexerOut])

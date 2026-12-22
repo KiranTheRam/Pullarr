@@ -50,7 +50,7 @@ from ..schemas import (
     SourceLinkIn,
     SourceLinkOut,
 )
-from ..sources import registry
+from ..sources import registry, suwayomi
 
 router = APIRouter(tags=["library"])
 
@@ -350,9 +350,15 @@ async def remove_folder(
 # ---------------------------------------------------------- source links
 
 @router.get("/sources", response_model=list[str])
-async def list_sources():
+async def list_sources(session: AsyncSession = Depends(get_session)):
     """Names of the DDL sources that can be linked/searched."""
-    return list(registry.DDL_SOURCES.keys())
+    return list(registry.configured_ddl_sources(await settings_service.get_all(session)))
+
+
+@router.get("/sources/labels", response_model=dict[str, str])
+async def list_source_labels(session: AsyncSession = Depends(get_session)):
+    """Display names of the Suwayomi sources; the UI knows the built-in ones."""
+    return suwayomi.labels(await settings_service.get_all(session))
 
 
 @router.get("/series/{series_id}/sources/search", response_model=list[SourceCandidateOut])
@@ -361,8 +367,8 @@ async def source_search(
     session: AsyncSession = Depends(get_session),
 ):
     await _load(session, series_id)  # 404 if series missing
-    await registry.apply_settings(session)  # configures sources
-    src = registry.DDL_SOURCES.get(source_name)
+    values = await registry.apply_settings(session)  # configures sources
+    src = registry.configured_ddl_sources(values).get(source_name)
     if src is None:
         raise HTTPException(404, f"Unknown source {source_name!r}")
     try:
@@ -370,7 +376,7 @@ async def source_search(
     except Exception as exc:
         from .search import _source_error
 
-        raise HTTPException(502, _source_error(source_name, exc)) from None
+        raise HTTPException(502, _source_error(src.label, exc)) from None
     return [
         SourceCandidateOut(source_name=source_name, external_id=c.external_id,
                            title=c.title, url=c.url, alt_titles=c.alt_titles)

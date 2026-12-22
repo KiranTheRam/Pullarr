@@ -33,6 +33,9 @@ stack. It is mangarr's western-comics sibling and shares its architecture.
   with per-file matching. An optional **HTTP proxy setting** routes all
   GetComics traffic (searches *and* file downloads) through e.g. a VPN-side
   Privoxy.
+- **Suwayomi (optional)** — use extensions installed in your own
+  [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) server as fallback
+  sources for single issues. See [Suwayomi sources](#suwayomi-sources).
 - **Torrent download clients (optional)** — send magnets or torrent files to
   qBittorrent or Transmission and import completed downloads.
 - **Existing libraries** — point a series at a folder you already have: scan
@@ -513,6 +516,42 @@ requests/resource/hour.
   monitored series.
 - Mirror fallback (Pixeldrain API) when the main server is down.
 - Notifications (Discord/webhooks) on grab/import.
+
+### Suwayomi sources
+
+[Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) runs
+Tachiyomi/Mihon extensions, a few of which read western comics. Pullarr can use
+them for single issues GetComics doesn't have. They serve web-sized page images,
+so keep them below GetComics in the source order.
+
+1. Run Suwayomi v2.4.2373 or newer where Pullarr can reach it. v2.4.2366 is the
+   oldest version that works, but it has known security problems. Install the
+   extensions you want in Suwayomi itself.
+2. In **Settings → Suwayomi**, enter its URL and login, then select **Test and
+   load sources**. No login, basic authentication and Suwayomi's UI login are
+   supported; its "simple login" is not.
+3. Add the sources you want and save. They join the end of the **Sources** list,
+   where you can reorder or disable them.
+4. Pick the listing for each series under **Edit sources** on the series page.
+   **Search Releases** also works without a link when one listing is clearly the
+   same run.
+
+Things to know:
+
+- Titles repeat across relaunches, so **Auto-link** (off by default) links a
+  series only to a listing with the same title and a start year within one year
+  of the series' own. Listings without a year have to be linked by hand.
+- Only entries named as a plain issue are matched to issues automatically.
+  Annuals, variant editions and collections are listed in Search Releases for
+  you to choose.
+- Pullarr reads pages straight through Suwayomi and writes the CBZ itself.
+  Nothing is added to Suwayomi's own download queue or library.
+- Scheduled checks reuse Suwayomi's issue list for six hours; anything you start
+  asks the site.
+- Links store the site's own addresses. If Suwayomi's database is rebuilt, a link
+  never moves to a different series, but you may have to link the series again.
+- The GetComics proxy does not apply. Suwayomi contacts the sites, so give it its
+  own proxy or VPN route if you need one.
 
 ### Torznab / Prowlarr
 

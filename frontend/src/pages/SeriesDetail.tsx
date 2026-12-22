@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
+import { sourceLabel } from "../sources";
 import type {
   Issue,
   JobItem,
@@ -249,7 +250,7 @@ export function InteractiveSearch({
                   key={source}
                   onClick={() => setActiveSource(source)}
                 >
-                  {source}
+                  {sourceLabel(source)}
                   <span>{sourceCount}</span>
                 </button>
               );
@@ -304,7 +305,7 @@ export function InteractiveSearch({
                     ) : (
                       r.title
                     )}
-                    <span className="tag">{r.source_name}</span>
+                    <span className="tag">{sourceLabel(r.source_name)}</span>
                     {r.outside_run && <span className="pill orange">Outside run dates</span>}
                     {r.issue_end != null && r.issue_number != null && (
                       <span className="tag" title="One file covering multiple issues">
@@ -795,7 +796,7 @@ export default function SeriesDetail() {
             <div className="series-links">
               {series.source_links.map((sl) => (
                 <span className="tag" key={sl.id} title={sl.external_title}>
-                  <Icon name="link" /> {sl.source_name}
+                  <Icon name="link" /> {sourceLabel(sl.source_name)}
                 </span>
               ))}
               <button className="btn sm" onClick={() => setShowSources(true)}>

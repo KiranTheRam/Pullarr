@@ -1,6 +1,14 @@
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
+
+from ..util import release_title_keys
+
+# True in scheduled passes, where a source that is costly to ask may answer from
+# a recent copy. Anything the user starts gets a live answer.
+background_check: ContextVar[bool] = ContextVar("background_check", default=False)
 
 
 @dataclass
@@ -46,12 +54,49 @@ class TorrentRelease:
     leechers: int = 0
 
 
+@dataclass
+class IssuePages:
+    """One issue served as page images instead of an archive."""
+
+    title: str  # as a release title; names the packed file
+    series: str
+    web_url: str
+    urls: list[str]
+    fetch: Callable[[str], Awaitable[bytes]]
+    verify: Callable[[], Awaitable[None]]  # raises if the pages can't be trusted
+
+
 class DDLSource(ABC):
     """A site we can search for releases and resolve into direct-download
     file URLs. Files arrive as ready-made CBR/CBZ archives (or packs of
     them), so downloads go through the shared archive importer."""
 
     name: str
+    # A link names one listing holding the whole run, not a search term, so
+    # list_releases is complete and searching issue by issue adds nothing.
+    complete_listing: bool = False
+    # Whether a refresh may link series here by title without being asked.
+    auto_link: bool = True
+
+    @property
+    def label(self) -> str:
+        """Name for messages shown to the user."""
+        return self.name
+
+    def link_titles(self, link) -> list[str]:
+        """Titles this link's releases may carry besides the series' own."""
+        return [link.external_id]
+
+    def match_series(
+        self, candidates: list[SourceSeries], wanted: set[str], series, *, unattended: bool = False,
+    ) -> SourceSeries | None:
+        """The candidate that is this series. ``unattended`` means nobody will
+        look at the choice before issues are downloaded from it."""
+        return next((c for c in candidates if wanted & release_title_keys(c.title, *c.alt_titles)), None)
+
+    async def open_pages(self, release_external_id: str) -> IssuePages | None:
+        """The release as page images, or None when it is a file to download."""
+        return None
 
     @abstractmethod
     async def search_series(self, query: str) -> list[SourceSeries]: ...

@@ -299,6 +299,27 @@ class ApiKeyCreateIn(BaseModel):
     name: str
 
 
+class SuwayomiTestIn(BaseModel):
+    url: str
+    auth: str = "none"
+    username: str = ""
+    password: str = ""
+
+
+class SuwayomiSourceOut(BaseModel):
+    id: str
+    name: str
+    lang: str = ""
+    nsfw: bool = False
+
+
+class SuwayomiTestOut(BaseModel):
+    ok: bool
+    version: str
+    warning: str = ""
+    sources: list[SuwayomiSourceOut]
+
+
 class ProwlarrImportIn(BaseModel):
     url: str
     api_key: str

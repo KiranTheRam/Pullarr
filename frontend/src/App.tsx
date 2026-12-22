@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { api } from "./api/client";
+import { setSuwayomiLabels } from "./sources";
 import Sidebar from "./components/Sidebar";
 import Library from "./pages/Library";
 import AddSeries from "./pages/AddSeries";
@@ -13,6 +16,13 @@ import CommandPalette from "./components/CommandPalette";
 
 export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // set while rendering, so the pages below already see the names
+  const { data: labels } = useQuery({
+    queryKey: ["source-labels"],
+    queryFn: () => api.get<Record<string, string>>("/sources/labels"),
+    staleTime: Infinity,
+  });
+  if (labels) setSuwayomiLabels(labels);
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {

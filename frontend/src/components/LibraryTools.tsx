@@ -3,6 +3,7 @@ import { Icon } from "./Icon";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { sourceLabel } from "../sources";
 import type {
   Issue,
   CleanupPlan,
@@ -165,7 +166,7 @@ export function SourcesModal({
           )}
           {links.map((l) => (
             <tr key={l.id}>
-              <td><span className="pill blue">{l.source_name}</span></td>
+              <td><span className="pill blue">{sourceLabel(l.source_name)}</span></td>
               <td>{l.external_title || l.external_id}</td>
               <td style={{ width: 40 }}>
                 <button className="btn sm" title="Remove" aria-label="Remove" onClick={() => remove.mutate(l.id)}>
@@ -181,7 +182,7 @@ export function SourcesModal({
       <div className="form-row">
         <select value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="">Source…</option>
-          {sources?.map((s) => <option key={s} value={s}>{s}</option>)}
+          {sources?.map((s) => <option key={s} value={s}>{sourceLabel(s)}</option>)}
         </select>
         <input
           placeholder="Search title…"

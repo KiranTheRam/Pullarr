@@ -16,6 +16,8 @@ from pullarr.models import (Base, Download, DownloadKind, DownloadStatus, Histor
 from pullarr.sources.base import SourceRelease, SourceSeries
 from pullarr.util import is_transient_error
 
+from .stubs import StubSource
+
 
 def http_error(status):
     request = httpx.Request("GET", "https://source.test/release")
@@ -45,7 +47,7 @@ async def db_session():
     await engine.dispose()
 
 
-class Source:
+class Source(StubSource):
     name = "fake"
 
     def __init__(self, *, error=None, fail="list"):

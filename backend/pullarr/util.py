@@ -39,6 +39,11 @@ def is_transient_error(exc: BaseException) -> bool:
     return False
 
 
+def failure_reason(exc: BaseException) -> str:
+    """Why a source failed, without its message: that can hold signed URLs."""
+    return getattr(exc, "public_reason", "") or type(exc).__name__
+
+
 class RateLimiter:
     """Simple async token-bucket limiter shared per source."""
 

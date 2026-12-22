@@ -11,6 +11,13 @@ export interface KavitaLibrary {
   folders: string[];
 }
 
+export interface SuwayomiTestResult {
+  ok: boolean;
+  version: string;
+  warning: string;
+  sources: { id: string; name: string; lang: string; nsfw: boolean }[];
+}
+
 export interface ProwlarrIndexer {
   name: string;
   url: string;

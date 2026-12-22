@@ -12,6 +12,8 @@ import type {
 } from "../api/types";
 import { FolderBrowser } from "../components/FolderBrowser";
 import { ProwlarrImport } from "../components/ProwlarrImport";
+import { SuwayomiSettings } from "../components/SuwayomiSettings";
+import { SUWAYOMI_PREFIX, sourceLabel, suwayomiEntries } from "../sources";
 import { QueryError, Spinner, Toggle, Toolbar } from "../components/common";
 
 interface TorznabConfig {
@@ -272,24 +274,24 @@ function ApiKeys() {
   );
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  getcomics: "GetComics",
-};
-
 const SOURCE_HINTS: Record<string, string> = {
   getcomics: "Main-server direct downloads, with ordered Pixeldrain and MediaFire fallback.",
 };
 
-function SourcePriority({
+export function SourcePriority({
   form,
   setForm,
 }: {
   form: SettingsType;
   setForm: (f: SettingsType) => void;
 }) {
+  const extensions = new Map(
+    suwayomiEntries(form.suwayomi_sources).map((entry) => [SUWAYOMI_PREFIX + entry.id, entry]),
+  );
   const known = Object.keys(form)
     .filter((k) => k.startsWith("source_") && k.endsWith("_enabled"))
-    .map((k) => k.slice("source_".length, -"_enabled".length));
+    .map((k) => k.slice("source_".length, -"_enabled".length))
+    .concat([...extensions.keys()]);
   const order = (form.source_priority ?? "")
     .split(",")
     .map((s) => s.trim())
@@ -307,7 +309,10 @@ function SourcePriority({
   return (
     <div className="priority-list">
       {order.map((name, i) => {
-        const enabled = form[`source_${name}_enabled`] === "true";
+        const extension = extensions.get(name);
+        const label = extension ? extension.name : sourceLabel(name);
+        const hint = extension ? "Single issues through Suwayomi." : SOURCE_HINTS[name];
+        const enabled = extension ? extension.enabled : form[`source_${name}_enabled`] === "true";
         return (
           <div className={`priority-row${enabled ? "" : " disabled"}`} key={name}>
             <span className="priority-rank">{i + 1}</span>
@@ -324,12 +329,18 @@ function SourcePriority({
                 <Icon name="arrow-down" />
               </button>
             </span>
-            <span className="priority-name">{SOURCE_LABELS[name] ?? name}</span>
-            {SOURCE_HINTS[name] && <span className="priority-hint">{SOURCE_HINTS[name]}</span>}
+            <span className="priority-name">{label}</span>
+            {hint && <span className="priority-hint">{hint}</span>}
             <Toggle
-              label={`Enable ${SOURCE_LABELS[name] ?? name}`}
+              label={`Enable ${label}`}
               on={enabled}
-              onChange={(v) => setForm({ ...form, [`source_${name}_enabled`]: v ? "true" : "false" })}
+              onChange={(v) => setForm(extension
+                ? {
+                    ...form,
+                    suwayomi_sources: JSON.stringify([...extensions.values()].map((entry) =>
+                      entry.id === extension.id ? { ...entry, enabled: v } : entry)),
+                  }
+                : { ...form, [`source_${name}_enabled`]: v ? "true" : "false" })}
             />
           </div>
         );
@@ -534,6 +545,8 @@ export default function Settings() {
     onSuccess: (data) => {
       queryClient.setQueryData(["settings"], data);
       queryClient.invalidateQueries({ queryKey: ["schedule"] });
+      queryClient.invalidateQueries({ queryKey: ["source-labels"] });
+      queryClient.invalidateQueries({ queryKey: ["sources"] });
       discardDraft();
     },
   });
@@ -745,6 +758,7 @@ export default function Settings() {
           </div>
         </div>
 
+        <SuwayomiSettings form={form} setForm={setForm} />
         <TorznabSettings form={form} setForm={setForm} />
 
         {form.qbittorrent_enabled === "true" && form.transmission_enabled === "true" && (

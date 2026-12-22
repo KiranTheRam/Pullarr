@@ -1315,6 +1315,16 @@ h4.link-text:hover {
   font-size: 12px;
 }
 
+.priority-toggle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1;
+}
+
 .priority-row .toggle {
   margin-left: auto;
 }

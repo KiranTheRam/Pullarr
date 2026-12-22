@@ -152,9 +152,13 @@ async def search_releases(
         attempted += 1
         link = links.get(src.name)
         term = link.external_id if link else series.title
-        source_titles = wanted | release_title_keys(term)
+        source_titles = wanted | release_title_keys(*(src.link_titles(link) if link else [term]))
         try:
-            if issue is not None:
+            if src.complete_listing:
+                found = await _listing_releases(src, series, link, wanted, q)
+                if issue is not None:
+                    found = [r for r in found if release_covers_issue(r, issue, series)]
+            elif issue is not None:
                 issue_term = issue.display_number or f"{issue.number:g}"
                 if q and q.strip():
                     found = await src.search_releases(q.strip())
@@ -187,15 +191,16 @@ async def search_releases(
                     try:
                         older = await src.search_releases(f"{term} {years[0]}")
                     except Exception as exc:
-                        warnings.append(_source_error(src.name, exc))
+                        warnings.append(_source_error(src.label, exc))
                     else:
                         found = [r for r in older if _year_search_match(r, series, source_titles, years)] + found
                 found.sort(key=lambda r: _outside_run(r, years))
         except Exception as exc:
-            warnings.append(_source_error(src.name, exc))
+            warnings.append(_source_error(src.label, exc))
             continue
         succeeded += 1
-        for r in found[:40]:
+        # a listing is one run in order, so cutting it short would hide its end
+        for r in found if src.complete_listing else found[:40]:
             releases.append(ReleaseOut(
                 kind="ddl",
                 source_name=src.name,
@@ -243,8 +248,20 @@ async def search_releases(
     return releases
 
 
+async def _listing_releases(src, series: Series, link, wanted: set[str], q: str | None):
+    """A listing source's issues: from a typed title, the linked listing, or
+    the one listing that is clearly this run."""
+    if q and q.strip():
+        return await src.search_releases(q.strip())
+    if link is None:
+        link = src.match_series(await src.search_series(series.title), wanted, series)
+    return await src.list_releases(link.external_id) if link else []
+
+
 def _source_error(name: str, error: Exception) -> str:
     # Exception messages may contain proxy credentials or signed download URLs.
     status = getattr(getattr(error, "response", None), "status_code", None)
+    if reason := getattr(error, "public_reason", ""):
+        return f"{name} {reason}."
     reason = f"HTTP {status}" if status else type(error).__name__
     return f"{name}: {reason}. Check the source URL, credentials, and proxy, then retry."
