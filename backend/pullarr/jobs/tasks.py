@@ -382,20 +382,16 @@ async def scan_series_folder(session: AsyncSession, series: Series, *, save: boo
     already on disk as owned (so they aren't re-downloaded).
 
     With ``save=False`` a detached series is updated in memory only."""
-    from ..library.scanner import find_existing_folder, resolve_folders, scan_series, scan_series_async
+    from ..library.folders import adopt_missing_folder
+    from ..library.scanner import resolve_folders, scan_series, scan_series_async
 
     if series.root_folder is None:
         return
     if reason := await library_root_unavailable(session, series):
         raise LibraryUnavailableError(reason)
     root = Path(series.root_folder.path)
-    extras = [f.path for f in series.extra_folders]
-    folders = resolve_folders(root, series, extras)
-    if not extras and not await run_in_threadpool(folders[0].exists):
-        found = await run_in_threadpool(find_existing_folder, root, series)
-        if found:
-            series.folder_name = found
-            folders = resolve_folders(root, series, extras)
+    await adopt_missing_folder(session, root, series)
+    folders = resolve_folders(root, series, [f.path for f in series.extra_folders])
     expect_content = await root_expects_content(session, series)
     if save:
         result = await scan_series_async(

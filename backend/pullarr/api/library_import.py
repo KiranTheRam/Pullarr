@@ -10,11 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ..db import get_session
-from ..download.archive import ARCHIVE_EXTS, IMAGE_EXTS
+from ..download.archive import ARCHIVE_EXTS
 from ..filename import BRACKET_GROUPS, parse_filename
 from ..jobs.service import create_job
 from ..jobs.tasks import refresh_series_full
-from ..library.matcher import MediaFile, find_media_files, pdf_header_present
+from ..library.matcher import MediaFile, find_media_files, is_page_image, pdf_header_present
 from ..library.scanner import resolve_folders
 from ..models import JobKind, RootFolder, Series
 from ..schemas import AddSeriesIn, ImportFolderOut, LibraryImportIn, LibraryImportResultOut
@@ -61,6 +61,23 @@ def _conflicts(folder: Path, claimed: set[tuple[int, int]],
     )
 
 
+def _numbered_children(parent: Path, children: list[Path]) -> bool:
+    """Identify issue directories without treating a number in one series
+    name as evidence that all its siblings belong to the same book."""
+    title = normalize_title(BRACKET_GROUPS.sub(" ", parent.name))
+    numbered = 0
+    for child in children:
+        name = child.name
+        marker = re.search(r"(?:^|\s)(?:#|issue|chapter|volume|vol\.?|v)\s*\d+\b", name, re.I)
+        if marker and (not marker.start() or normalize_title(name[:marker.start()]) == title):
+            return True
+        if re.fullmatch(r"\d{1,3}(?:\.\d+)?(?:\s+[-–—]\s+.+)?", name):
+            numbered += 1
+        elif (match := re.fullmatch(r"(.+?)\s+\d{1,3}", name)) and normalize_title(match[1]) == title:
+            numbered += 1
+    return bool(children) and numbered == len(children)
+
+
 def _candidate_dirs(root: Path, claimed: set[tuple[int, int]],
                     ancestors: set[tuple[int, int]]) -> list[ImportFolderOut]:
     """Show likely series folders at root or one publisher level below it."""
@@ -88,14 +105,13 @@ def _candidate_dirs(root: Path, claimed: set[tuple[int, int]],
         try:
             entries = list(folder.iterdir())
             children = [p for p in entries if p.is_dir() and not p.name.startswith(".")]
-            own_media = any(p.suffix.lower() in ARCHIVE_EXTS | IMAGE_EXTS and p.is_file() for p in entries)
+            own_media = any(
+                (p.suffix.lower() in ARCHIVE_EXTS or is_page_image(p)) and p.is_file()
+                for p in entries
+            )
         except OSError:
             continue
-        # Issue/volume folders belong to the series above them. Otherwise,
-        # treat this as a publisher container and offer its series children.
-        issue_children = any(re.search(r"(?:^|\s)(?:#\s*\d+|(?:issue|chapter|volume|vol\.?|v)\s*\d+|\d{1,3})(?:\b|$)",
-                                       child.name, re.IGNORECASE) for child in children)
-        if own_media or issue_children or not children:
+        if own_media or not children or _numbered_children(folder, children):
             add(folder, out)
             continue
         # A loose PDF can be a reading list or other publisher-level document.

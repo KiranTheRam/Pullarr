@@ -151,6 +151,7 @@ class SeriesBulkRefreshIn(SeriesBulkIn):
 class FolderPreviewIn(BaseModel):
     """Ask which folder a prospective ComicVine volume would use before add."""
     root_folder_id: int
+    comicvine_id: int | None = None
     title: str
     year: int | None = None
     alt_titles: list[str] = Field(default_factory=list)

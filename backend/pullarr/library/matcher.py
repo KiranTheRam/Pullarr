@@ -32,6 +32,10 @@ SIDECAR_IMAGE_STEMS = {
 }
 
 
+def is_page_image(path: Path) -> bool:
+    return path.suffix.lower() in IMAGE_EXTS and path.stem.casefold() not in SIDECAR_IMAGE_STEMS
+
+
 @dataclass
 class MediaFile:
     path: Path
@@ -119,7 +123,7 @@ def find_media_files(
         if suffix in file_extensions:
             if suffix != ".pdf" or pdf_header_present(p):
                 media.append(_media_of(p, is_dir=False))
-        elif suffix in IMAGE_EXTS and p.stem.casefold() not in SIDECAR_IMAGE_STEMS:
+        elif is_page_image(p):
             image_dirs.add(p.parent)
 
     for d in sorted(image_dirs):

@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import settings_service
 from ..filename import FilenameCoverage, normalize_issue_label
 from ..models import Issue, Series
-from ..util import normalize_title
+from .folders import find_existing_folder as find_existing_folder
 from .matcher import MediaFile, find_media_files, match_files, pdf_header_present
 from .naming import DEFAULT_TEMPLATE, filename_for_issue, series_folder
 from .work import apply_file_state, copy_issues, file_state, run_library_work, update_file_state
@@ -136,44 +136,6 @@ def resolve_folders(root: Path, series: Series, extra_paths: list[str]) -> list[
             seen.add(str(p))
             folders.append(p)
     return folders
-
-
-def find_existing_folder(root: Path, series: Series, max_depth: int = 3) -> str | None:
-    """Return the relative directory path under `root` whose normalized name
-    matches the series title or an alt title.
-
-    Existing comic libraries are often grouped by publisher, imprint, or era
-    (`Marvel/Ghost Spider`), so this walks a few levels below the root instead
-    of checking direct children only.
-    """
-    root = Path(root)
-    if not root.is_dir():
-        return None
-    wanted = {normalize_title(series.title)}
-    if series.year:
-        wanted.add(normalize_title(f"{series.title} {series.year}"))
-    wanted.update(normalize_title(t) for t in series.alt_titles.split("\n") if t)
-    wanted.discard("")
-    best: str | None = None
-    stack: list[tuple[Path, int]] = [(root, 0)]
-    while stack:
-        parent, depth = stack.pop()
-        try:
-            children = sorted((c for c in parent.iterdir() if c.is_dir()), key=lambda p: str(p).lower())
-        except OSError:
-            continue
-        for child in children:
-            if child.name.startswith("."):
-                continue
-            rel = str(child.relative_to(root))
-            nn = normalize_title(child.name)
-            if nn in wanted:
-                return rel  # exact normalized match wins immediately
-            if best is None and len(nn) >= 4 and any(nn in w or w in nn for w in wanted):
-                best = rel
-            if depth + 1 < max_depth:
-                stack.append((child, depth + 1))
-    return best
 
 
 def scan_series(

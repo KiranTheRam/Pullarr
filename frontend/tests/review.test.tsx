@@ -418,7 +418,7 @@ test("a one-letter search can be filtered and existing editions open the library
   expect(api.get).toHaveBeenCalledTimes(2);
   await user.click(screen.getByRole("button", { name: /2013/ }));
   await screen.findByRole("dialog");
-  expect(api.post).toHaveBeenCalledWith("/library/folder-preview", expect.objectContaining({ year: 2013 }));
+  expect(api.post).toHaveBeenCalledWith("/library/folder-preview", expect.objectContaining({ year: 2013, comicvine_id: 104 }));
 });
 
 test("out-of-run trades are opt-in and excluded from the default bulk selection", async () => {
@@ -461,4 +461,25 @@ test("qBittorrent tests the edited category and clears stale import warnings", a
   await user.click(test);
   await screen.findByText("/media/comics");
   expect(api.post).toHaveBeenLastCalledWith("/settings/qbittorrent/test", expect.objectContaining({ category: "comics" }));
+});
+
+test("switching library roots clears the old folder until the new preview is ready", async () => {
+  const { default: AddSeries } = await import("../src/pages/AddSeries");
+  const book = { provider: "comicvine", provider_id: "20", title: "Saga", genres: [], status: "unknown", year: 2012 };
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/rootfolders" ?
+    [{ id: 1, path: "/one" }, { id: 2, path: "/two" }] : [book]);
+  let finish!: (value: unknown) => void;
+  vi.mocked(api.post).mockResolvedValueOnce({ folder_name: "Image/Saga", matched: true, path: "/one/Image/Saga" })
+    .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  mount(<AddSeries />, "/add?q=Saga");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /Saga.*Add/ }));
+  await screen.findByDisplayValue("Image/Saga");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Root folder" }), "2");
+  const add = screen.getByRole("button", { name: "Add Saga" });
+  expect(add.hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByDisplayValue("Image/Saga")).toBeNull();
+  finish({ folder_name: "Saga (2012) [cv-20]", exists: false });
+  await screen.findByDisplayValue("Saga (2012) [cv-20]");
+  expect(add.hasAttribute("disabled")).toBe(false);
 });

@@ -29,11 +29,12 @@ function AddSeriesModal({
   const [extraFolders, setExtraFolders] = useState<string[]>([]);
   const [browsing, setBrowsing] = useState<"primary" | "extra" | null>(null);
 
-  const { data: preview, isFetching: previewLoading } = useQuery({
+  const { data: preview, isFetching: previewLoading, error: previewError, refetch: retryPreview } = useQuery({
     queryKey: ["folder-preview", rootFolderId, result.provider_id],
     queryFn: () =>
       api.post<FolderPreview>("/library/folder-preview", {
         root_folder_id: rootFolderId,
+        comicvine_id: Number(result.provider_id),
         title: result.title,
         year: result.year,
         alt_titles: result.alt_titles,
@@ -85,11 +86,13 @@ function AddSeriesModal({
 
       {rootFolders.length > 1 && (
         <div className="form-row">
-          <label>Root folder</label>
+          <label htmlFor="add-root">Root folder</label>
           <select
+            id="add-root"
             value={rootFolderId}
             onChange={(e) => {
               setRootFolderId(Number(e.target.value));
+              setFolderName("");
               setFolderTouched(false);
             }}
           >
@@ -103,9 +106,10 @@ function AddSeriesModal({
       )}
 
       <div className="form-row">
-        <label>Series folder</label>
+        <label htmlFor="add-folder">Series folder</label>
         <div style={{ display: "flex", gap: 8, flex: 1 }}>
           <input
+            id="add-folder"
             style={{ flex: 1 }}
             value={folderName}
             placeholder={previewLoading ? "Detecting..." : ""}
@@ -119,10 +123,11 @@ function AddSeriesModal({
           </button>
         </div>
       </div>
-      <div style={{ color: "var(--text-faint)", fontSize: 13, margin: "-6px 0 12px" }}>
+      {previewError && !folderTouched && <QueryError error={previewError} retry={() => retryPreview()} />}
+      <div style={{ color: "var(--text-dim)", fontSize: 13, margin: "-6px 0 12px", overflowWrap: "anywhere" }}>
         {usingDetected
           ? `Existing folder detected: ${preview!.path}`
-          : `${resolvedFolder}${preview && !preview.matched && folderName === preview.folder_name ? " (will be created)" : ""}`}
+          : `${resolvedFolder}${preview && !preview.exists && folderName === preview.folder_name ? " (will be created)" : ""}`}
       </div>
 
       {extraFolders.map((path, i) => (
