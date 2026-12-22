@@ -23,6 +23,7 @@ from ..db import session_scope
 from ..download.coordination import importing_download, _importing_downloads
 from ..download.ddl import DownloadCancelled, download_release
 from ..download.clients import CLIENT_NAMES, client_enabled, create_client, selected_client
+from ..download.qbittorrent import category_path
 from ..download.torrent import (
     TorrentAlreadyExists, TorrentClientError, fetch_torrent, magnet_btih_hex, normalize_btih,
 )
@@ -707,7 +708,7 @@ async def submit_torrent(
         else:
             category = values["qbittorrent_category"]
             base = await client.default_save_path()
-            save_path = f"{base.rstrip('/')}/{category}" if base else None
+            save_path = category_path(base, category)
             await client.ensure_category(category, save_path)
             if torrent_data is not None:
                 await client.add_torrent(torrent_data, category=category, save_path=save_path)

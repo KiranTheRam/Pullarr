@@ -443,3 +443,22 @@ test("out-of-run trades are opt-in and excluded from the default bulk selection"
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post).toHaveBeenCalledWith("/queue/grab", expect.objectContaining({ external_id: "a" }));
 });
+
+test("qBittorrent tests the edited category and clears stale import warnings", async () => {
+  const saved = { qbittorrent_url: "http://qbt", qbittorrent_category: "books", qbittorrent_username: "admin", qbittorrent_password: "••••••••" };
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? saved : []);
+  vi.mocked(api.post).mockResolvedValueOnce({ version: "v5.3", warning: "Cannot read the category folder" })
+    .mockResolvedValueOnce({ version: "v5.3", import_path: "/media/comics" });
+  mount(<Settings />);
+  const user = userEvent.setup();
+  const test = await screen.findByRole("button", { name: /Test Connection to qBittorrent/ });
+  await user.click(test);
+  await screen.findByText(/Cannot read the category folder/);
+  const input = screen.getByLabelText("Category");
+  await user.clear(input);
+  expect(screen.queryByText(/Cannot read the category folder/)).toBeNull();
+  await user.type(input, "comics");
+  await user.click(test);
+  await screen.findByText("/media/comics");
+  expect(api.post).toHaveBeenLastCalledWith("/settings/qbittorrent/test", expect.objectContaining({ category: "comics" }));
+});

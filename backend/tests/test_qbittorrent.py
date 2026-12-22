@@ -158,3 +158,30 @@ async def test_grab_rejects_magnet_without_btih(monkeypatch):
         await queue.grab(GrabIn(magnet="magnet:?dn=no-hash"), session=None)
 
     assert exc.value.status_code == 422
+
+
+@respx.mock
+async def test_connection_checks_the_import_directory_without_creating_it(tmp_path, sessions):
+    from pullarr.api.settings import qbt_test
+    from pullarr.schemas import TorrentClientTestIn
+
+    respx.post(f"{BASE}/api/v2/auth/login").respond(204)
+    respx.get(f"{BASE}/api/v2/app/version").respond(text="v5.3.1")
+    respx.get(f"{BASE}/api/v2/app/preferences").respond(json={"save_path": f"{tmp_path}/"})
+    body = TorrentClientTestIn(url=BASE, username="admin", password="pw")
+    async with sessions() as session:
+        check = await qbt_test(body, session)
+        assert check["ok"] and check["version"] == "v5.3.1"
+        assert check["import_path"] == str(tmp_path / "pullarr")
+        assert "cannot read" in check["warning"]
+        assert not (tmp_path / "pullarr").exists()
+        (tmp_path / "comics").mkdir()
+        check = await qbt_test(body.model_copy(update={"category": "comics"}), session)
+        assert check["import_path"] == str(tmp_path / "comics")
+        assert check["warning"] is None
+
+
+@pytest.mark.parametrize("path", [None, "relative/path", "/media/../etc", "/invalid\x00path"])
+def test_unverifiable_paths_are_not_reported_as_readable(path):
+    from pullarr.download.qbittorrent import import_path_warning
+    assert "Could not verify" in import_path_warning(path)

@@ -302,6 +302,7 @@ class TorrentClientTestIn(BaseModel):
     url: str
     username: str
     password: str
+    category: str | None = None
 
 class WebhookTestIn(BaseModel):
     url: str

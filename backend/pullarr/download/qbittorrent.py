@@ -1,7 +1,9 @@
 """qBittorrent Web API v2 client (login, add magnet, poll status)."""
 
+import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -229,10 +231,29 @@ class QbtClient:
         return (await self._torrent_v1_aliases()).get(torrent_hash)
 
 
-async def test_connection(base_url: str, username: str, password: str) -> str:
-    """Returns qBittorrent version or raises QbtError."""
+def category_path(base: str, category: str) -> str | None:
+    return f"{base.rstrip('/')}/{category}" if base else None
+
+
+def import_path_warning(path: str | None) -> str | None:
+    """Check visibility without changing the client's categories or files."""
+    if not path or not Path(path).is_absolute() or ".." in Path(path).parts or "\x00" in path:
+        return "Could not verify the download folder. Check qBittorrent’s default save path and category."
+    try:
+        if Path(path).is_dir() and os.access(path, os.R_OK | os.X_OK):
+            return None
+    except OSError:
+        pass
+    return (
+        f"Pullarr cannot read {path}. The category folder may not exist yet. "
+        "For imports, mount the download folder at the same path in both containers."
+    )
+
+
+async def test_connection(base_url: str, username: str, password: str) -> tuple[str, str]:
+    """Read the version and default save path using one login."""
     client = QbtClient(base_url, username, password)
     try:
-        return await client.version()
+        return await client.version(), await client.default_save_path()
     finally:
         await client.close()
