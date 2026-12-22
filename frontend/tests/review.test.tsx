@@ -393,3 +393,93 @@ test("monitor preview starts, reports a conflict and can be stopped", async () =
   await screen.findByRole("button", { name: /Stopping after this series/ });
   expect(vi.mocked(api.post).mock.calls.at(-1)?.[0]).toBe("/system/monitor/runs/4/cancel");
 });
+
+test("a one-letter search can be filtered and existing editions open the library", async () => {
+  const { default: AddSeries } = await import("../src/pages/AddSeries");
+  const book = { provider: "comicvine", title: "X", genres: [], status: "unknown", publisher: "Dark Horse Comics" };
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/rootfolders" ? [{ id: 1, path: "/comics" }] : [
+    { ...book, provider_id: "103", year: 1994, in_library: true, library_id: 42 },
+    { ...book, provider_id: "104", year: 2013, total_issues: 1 },
+    { ...book, provider_id: "105", year: 1992, publisher: "Other" },
+  ]);
+  mount(<AddSeries />, "/add");
+  const user = userEvent.setup();
+  const input = screen.getByRole("searchbox");
+  await user.type(input, " X {Enter}");
+  await screen.findByText("3 of 3 results");
+  expect(api.get).toHaveBeenCalledWith("/search/metadata?q=X");
+  expect(screen.getByRole("link", { name: /Open in library/ }).getAttribute("href")).toBe("/series/42");
+  await user.selectOptions(screen.getByLabelText("Filter by publisher"), "Dark Horse Comics");
+  await user.selectOptions(screen.getByLabelText("Filter by start year"), "1992");
+  await screen.findByText("No results match these filters");
+  await user.click(screen.getByText("Clear filters"));
+  await screen.findByText("1 issue");
+  expect(screen.queryByText("unknown")).toBeNull();
+  expect(api.get).toHaveBeenCalledTimes(2);
+  await user.click(screen.getByRole("button", { name: /2013/ }));
+  await screen.findByRole("dialog");
+  expect(api.post).toHaveBeenCalledWith("/library/folder-preview", expect.objectContaining({ year: 2013, comicvine_id: 104 }));
+});
+
+test("out-of-run trades are opt-in and excluded from the default bulk selection", async () => {
+  const { InteractiveSearch } = await import("../src/pages/SeriesDetail");
+  const pack = { kind: "ddl", source_name: "getcomics", title: "New Avengers Vol. 3 #1–33", external_id: "a", issue_number: 1, issue_end: 33, volume_number: 3 };
+  const trade = { ...pack, title: "New Avengers Vol. 2 (2026)", issue_number: null, issue_end: null, external_id: "b", outside_run: true };
+  vi.mocked(api.get).mockResolvedValue({ releases: [pack, trade], warnings: [] });
+  const user = userEvent.setup();
+  mount(<InteractiveSearch seriesId={2} title="New Avengers" onClose={() => {}} />);
+  const toggle = await screen.findByRole("checkbox", { name: /Show releases outside/ });
+  expect(screen.queryByText("TPB")).toBeNull();
+  await user.click(screen.getByText("Select all"));
+  await screen.findByText("1 selected");
+  await user.click(toggle);
+  await screen.findByText("Outside run dates");
+  expect((screen.getByLabelText("Select " + trade.title) as HTMLInputElement).checked).toBe(false);
+  await user.click(screen.getByText("Select all"));
+  await screen.findByText("2 selected");
+  await user.click(toggle);
+  await screen.findByText("1 selected");
+  await user.click(screen.getByText("Grab selected"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledWith("/queue/grab", expect.objectContaining({ external_id: "a" }));
+});
+
+test("qBittorrent tests the edited category and clears stale import warnings", async () => {
+  const saved = { qbittorrent_url: "http://qbt", qbittorrent_category: "books", qbittorrent_username: "admin", qbittorrent_password: "••••••••" };
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? saved : []);
+  vi.mocked(api.post).mockResolvedValueOnce({ version: "v5.3", warning: "Cannot read the category folder" })
+    .mockResolvedValueOnce({ version: "v5.3", import_path: "/media/comics" });
+  mount(<Settings />);
+  const user = userEvent.setup();
+  const test = await screen.findByRole("button", { name: /Test Connection to qBittorrent/ });
+  await user.click(test);
+  await screen.findByText(/Cannot read the category folder/);
+  const input = screen.getByLabelText("Category");
+  await user.clear(input);
+  expect(screen.queryByText(/Cannot read the category folder/)).toBeNull();
+  await user.type(input, "comics");
+  await user.click(test);
+  await screen.findByText("/media/comics");
+  expect(api.post).toHaveBeenLastCalledWith("/settings/qbittorrent/test", expect.objectContaining({ category: "comics" }));
+});
+
+test("switching library roots clears the old folder until the new preview is ready", async () => {
+  const { default: AddSeries } = await import("../src/pages/AddSeries");
+  const book = { provider: "comicvine", provider_id: "20", title: "Saga", genres: [], status: "unknown", year: 2012 };
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/rootfolders" ?
+    [{ id: 1, path: "/one" }, { id: 2, path: "/two" }] : [book]);
+  let finish!: (value: unknown) => void;
+  vi.mocked(api.post).mockResolvedValueOnce({ folder_name: "Image/Saga", matched: true, path: "/one/Image/Saga" })
+    .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  mount(<AddSeries />, "/add?q=Saga");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /Saga.*Add/ }));
+  await screen.findByDisplayValue("Image/Saga");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Root folder" }), "2");
+  const add = screen.getByRole("button", { name: "Add Saga" });
+  expect(add.hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByDisplayValue("Image/Saga")).toBeNull();
+  finish({ folder_name: "Saga (2012) [cv-20]", exists: false });
+  await screen.findByDisplayValue("Saga (2012) [cv-20]");
+  expect(add.hasAttribute("disabled")).toBe(false);
+});

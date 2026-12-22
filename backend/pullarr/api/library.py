@@ -13,11 +13,13 @@ from starlette.concurrency import run_in_threadpool
 from .. import settings_service
 from ..db import get_session
 from ..jobs.service import create_job
+from ..library.folders import (
+    adopt_missing_folder, assigned_folders, default_folder, find_existing_folder, overlaps_folder,
+)
 from ..library.matcher import find_media_files, match_files
 from ..library.rename import apply_renames, plan_renames
 from ..library.work import apply_file_state, copy_issues, run_library_work
 from ..library.scanner import (
-    find_existing_folder,
     resolve_folders,
     scan_series_async,
     series_dir,
@@ -96,13 +98,8 @@ async def scan(series_id: int, session: AsyncSession = Depends(get_session)):
     series = await _load(session, series_id)
     await _require_root_available(session, series)
     root = _root_of(series)
+    await adopt_missing_folder(session, root, series)
     folders = _folders_of(series)
-    # adopt a matching folder if the primary one doesn't exist yet
-    if not folders[0].exists() and not series.extra_folders:
-        found = await run_in_threadpool(find_existing_folder, root, series)
-        if found:
-            series.folder_name = found
-            folders = _folders_of(series)
     from ..jobs.tasks import root_expects_content
 
     result = await scan_series_async(
@@ -455,18 +452,20 @@ async def folder_preview(body: FolderPreviewIn, session: AsyncSession = Depends(
     reboots like Batman (1940) and Batman (2016) remain distinct, while still
     adopting an existing matching folder when one is already under the root.
     """
-    from ..library.naming import series_folder
-
     root = await session.get(RootFolder, body.root_folder_id)
     if root is None:
         raise HTTPException(404, "Root folder not found")
     probe = Series(
+        comicvine_id=body.comicvine_id,
         title=body.title,
         year=body.year,
         alt_titles="\n".join(body.alt_titles),
     )
+    assigned = await assigned_folders(session)
     found = await run_in_threadpool(find_existing_folder, Path(root.path), probe)
-    name = found or series_folder(body.title, body.year)
+    if found and overlaps_folder(Path(root.path) / found, assigned):
+        found = None
+    name = found or default_folder(Path(root.path), probe, assigned)
     resolved = Path(root.path) / name
     return FolderPreviewOut(
         folder_name=name,

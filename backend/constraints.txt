@@ -23,7 +23,7 @@ pydantic==2.13.5
 pydantic_core==2.46.5
 python-dotenv==1.2.3
 python-multipart==0.0.32
-soupsieve==2.10
+soupsieve==4.1.6
 starlette==1.7.0
 typing-inspection==0.4.4
 typing_extensions==4.16.0

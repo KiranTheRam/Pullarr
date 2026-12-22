@@ -127,6 +127,7 @@ export interface MetadataResult {
   genres: string[];
   total_issues: number | null;
   in_library: boolean;
+  library_id?: number | null;
 }
 
 export interface FolderPreview {
@@ -149,6 +150,7 @@ export interface Release {
   size_text: string;
   year: number | null;
   year_span?: [number, number] | null;
+  outside_run?: boolean;
   posted_at: string | null;
   size_bytes: number;
   seeders: number;

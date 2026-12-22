@@ -32,6 +32,7 @@ from ..util import (
     parse_volume_number,
     parse_year,
     publication_span,
+    release_title_keys,
     release_title_matches,
     rl_request,
     strip_issue_suffix,
@@ -332,14 +333,13 @@ class GetComicsSource(DDLSource):
 
     async def list_releases(self, external_id: str) -> list[SourceRelease]:
         """Releases whose parsed series name matches the linked search term."""
-        wanted = normalize_title(external_id)
         releases = await self._search_pages(external_id, pages=SEARCH_PAGES)
         candidates = [
             r for r in releases
-            if self._belongs_to_series(r, wanted)
+            if self._belongs_to_series(r, external_id)
         ]
         expanded = await self._expand_collections(candidates)
-        return [r for r in expanded if self._belongs_to_series(r, wanted)]
+        return [r for r in expanded if self._belongs_to_series(r, external_id)]
 
     async def _expand_collections(self, releases: list[SourceRelease]) -> list[SourceRelease]:
         expanded = []
@@ -361,7 +361,7 @@ class GetComicsSource(DDLSource):
 
     @staticmethod
     def _belongs_to_series(release: SourceRelease, wanted: str) -> bool:
-        return release_title_matches(release.title, {wanted})
+        return release_title_matches(release.title, release_title_keys(wanted))
 
     async def search_releases(self, query: str) -> list[SourceRelease]:
         return await self._expand_collections(await self._search_pages(query, pages=1))

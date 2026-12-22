@@ -225,3 +225,24 @@ test("tablet keeps both menus visible and combines them on rotation to phone wid
   await expect(sheet.getByRole("button", { name: "Refresh metadata" })).toBeVisible();
   await fitsScreen(page);
 });
+
+test("series filters and one-character queries survive opening a library result and going back", async ({ page }) => {
+  let searches = 0;
+  page.on("request", (request) => {
+    if (request.url().includes("/search/metadata?")) searches++;
+  });
+  await page.goto("/add");
+  await page.getByRole("searchbox").fill("X");
+  await press(page.getByRole("button", { name: "Search", exact: true }));
+  await page.getByLabel("Filter by publisher").selectOption("Dark Horse Comics");
+  await page.getByLabel("Filter by start year").selectOption("1994");
+  await expect(page.getByText("1 of 2 results")).toBeVisible();
+  await fitsScreen(page);
+  await press(page.getByRole("link", { name: /Open in library/ }));
+  await expect(page).toHaveURL(/\/series\/1$/);
+  await page.goBack();
+  await expect(page.getByRole("searchbox")).toHaveValue("X");
+  await expect(page.getByLabel("Filter by start year")).toHaveValue("1994");
+  await expect(page.getByText("1 of 2 results")).toBeVisible();
+  expect(searches).toBe(1);
+});

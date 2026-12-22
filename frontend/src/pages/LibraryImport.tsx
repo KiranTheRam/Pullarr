@@ -12,13 +12,13 @@ function FolderMatch({ folder, selected, onChoose }: { folder: ImportFolder; sel
   const matches = useQuery({
     queryKey: ["import-match", submitted],
     queryFn: () => api.get<MetadataResult[]>(`/search/metadata?q=${encodeURIComponent(submitted)}`),
-    enabled: submitted.length > 1,
+    enabled: submitted.length > 0,
   });
   return <div className="import-folder">
     <div><strong>{folder.folder_name}</strong> <span className="muted">{folder.file_count} files</span></div>
     <form onSubmit={(event) => { event.preventDefault(); setSubmitted(query.trim()); }} className="editor-actions">
       <input aria-label={`Search match for ${folder.folder_name}`} value={query} onChange={(event) => setQuery(event.target.value)} />
-      <button className="btn sm" type="submit" disabled={query.trim().length < 2}>Find match</button>
+      <button className="btn sm" type="submit" disabled={!query.trim() || matches.isFetching}>Find match</button>
       {selected && <button className="btn sm" type="button" onClick={() => onChoose(null)}>Clear match</button>}
     </form>
     {selected && <div className="pill green">Matched: {selected.title} {selected.year ? `(${selected.year})` : ""} · {selected.publisher}</div>}

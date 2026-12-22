@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import Integer, cast, func, select
@@ -8,7 +9,7 @@ from sqlalchemy.orm import selectinload
 from ..db import get_session
 from ..jobs.tasks import refresh_series_full
 from ..jobs.service import create_job, series_busy
-from ..library.naming import series_folder
+from ..library.folders import assigned_folders, default_folder, overlaps_folder
 from ..metadata.comicvine import ComicVineError, provider as comicvine
 from ..monitoring import apply_mode, issue_wanted
 from ..models import Issue, JobKind, RootFolder, Series, SeriesFolder
@@ -22,6 +23,7 @@ from ..schemas import (
 from ..sources import registry
 
 router = APIRouter(prefix="/series", tags=["series"])
+_add_lock = asyncio.Lock()
 
 
 def _series_out(series: Series, issue_count: int, downloaded_count: int) -> SeriesOut:
@@ -34,10 +36,6 @@ def _series_out(series: Series, issue_count: int, downloaded_count: int) -> Seri
 async def _normalize_folder_name(session: AsyncSession, series: Series, folder_name: str) -> str:
     """Store the folder relative to the series' root folder when the given path
     is under it (so it survives a root-folder move); otherwise keep as given."""
-    from pathlib import Path
-
-    from ..models import RootFolder
-
     folder_name = folder_name.strip()
     if series.root_folder_id is not None and folder_name.startswith("/"):
         root = await session.get(RootFolder, series.root_folder_id)
@@ -89,7 +87,8 @@ async def create_series_record(body: AddSeriesIn, session: AsyncSession) -> Seri
     """Shared add path for the search page and confirmed library imports."""
     if body.monitor_mode == "from_issue" and (body.monitor_from is None or body.monitor_from <= 0):
         raise HTTPException(422, "Starting issue must be greater than zero")
-    if await session.get(RootFolder, body.root_folder_id) is None:
+    root = await session.get(RootFolder, body.root_folder_id)
+    if root is None:
         raise HTTPException(404, "Root folder not found")
     existing = await session.execute(
         select(Series).where(Series.comicvine_id == body.comicvine_id)
@@ -118,20 +117,28 @@ async def create_series_record(body: AddSeriesIn, session: AsyncSession) -> Seri
         monitor_mode=body.monitor_mode,
         monitor_from=body.monitor_from if body.monitor_mode == "from_issue" else None,
         root_folder_id=body.root_folder_id,
-        folder_name=series_folder(meta.title, meta.year),
     )
     if body.folder_name.strip():
         series.folder_name = await _normalize_folder_name(session, series, body.folder_name)
-    seen_extras: set[str] = set()
-    extra_folders: list[SeriesFolder] = []
+    extras: list[str] = []
     for extra in body.extra_folders:
         path = await _normalize_folder_name(session, series, extra)
-        if path and path != series.folder_name and path not in seen_extras:
-            extra_folders.append(SeriesFolder(path=path))
-            seen_extras.add(path)
-    series.extra_folders = extra_folders
-    session.add(series)
-    await session.commit()
+        if path and path not in extras:
+            extras.append(path)
+    # Two adds can finish metadata lookup together. Reserve the chosen
+    # folders before another add can make the same choice.
+    async with _add_lock:
+        if await session.scalar(select(Series.id).where(Series.comicvine_id == body.comicvine_id)):
+            raise HTTPException(409, "Series already in library")
+        assigned = await assigned_folders(session)
+        if not series.folder_name:
+            series.folder_name = default_folder(Path(root.path), series, assigned)
+        for name in [series.folder_name, *extras]:
+            if overlaps_folder(Path(root.path) / name, assigned):
+                raise HTTPException(409, f"Folder overlaps another series: {name}. Choose a separate folder.")
+        series.extra_folders = [SeriesFolder(path=p) for p in extras if p != series.folder_name]
+        session.add(series)
+        await session.commit()
     await session.refresh(series)
     return series
 
@@ -190,8 +197,6 @@ async def update_series(
             raise HTTPException(400, "Use the library editor to change root folders safely")
     if body.folder_name is not None:
         if body.folder_name.startswith("/"):
-            from pathlib import Path
-
             selected = Path(body.folder_name.strip())
             roots = (await session.execute(select(RootFolder))).scalars().all()
             matching = [root for root in roots if selected.is_relative_to(Path(root.path))]

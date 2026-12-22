@@ -520,16 +520,14 @@ export default function Settings() {
     },
   });
 
-  const [qbtTest, setQbtTest] = useState<string | null>(null);
   const testQbt = useMutation({
     mutationFn: () =>
-      api.post<{ version: string }>("/settings/qbittorrent/test", {
+      api.post<{ version: string; import_path?: string; warning?: string }>("/settings/qbittorrent/test", {
         url: form.qbittorrent_url,
         username: form.qbittorrent_username,
         password: form.qbittorrent_password,
+        category: form.qbittorrent_category,
       }),
-    onSuccess: (d) => setQbtTest(`✔ Connected — qBittorrent ${d.version}`),
-    onError: (e) => setQbtTest(`✖ ${(e as Error).message}`),
   });
 
   const testTransmission = useMutation({
@@ -580,8 +578,10 @@ export default function Settings() {
     );
   }
 
-  const set = (key: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+  const set = (key: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+    if (key.startsWith("qbittorrent_")) testQbt.reset();
     setForm({ ...form, [key]: e.target.value });
+  };
   const setBool = (key: string) => (v: boolean) => setForm({ ...form, [key]: v ? "true" : "false" });
 
   const text = (key: string, secret = false) => (
@@ -763,17 +763,19 @@ export default function Settings() {
             {text("qbittorrent_password", true)}
           </div>
           <div className="form-row">
-            <label>Category</label>
+            <label htmlFor="qbittorrent_category">Category</label>
             {text("qbittorrent_category")}
           </div>
           <div className="form-row">
             <label></label>
-            <button className="btn" onClick={() => testQbt.mutate()} disabled={testQbt.isPending}>
+            <button className="btn" aria-label="Test Connection to qBittorrent" onClick={() => testQbt.mutate()} disabled={testQbt.isPending}>
               Test Connection
             </button>
-            {qbtTest && (
-              <span style={{ fontSize: 13, color: qbtTest.startsWith("✔") ? "var(--success)" : "var(--danger)" }}>
-                <Icon name={qbtTest.startsWith("✔") ? "check" : "close"} /> {qbtTest.replace(/^[✔✖]\s*/, "")}
+            {testQbt.isError && <span role="alert" style={{ color: "var(--danger)" }}>{testQbt.error.message}</span>}
+            {testQbt.data && (
+              <span role="status" style={{ fontSize: 13, overflowWrap: "anywhere", color: testQbt.data.warning ? "var(--warning)" : "var(--success)" }}>
+                <Icon name={testQbt.data.warning ? "warning" : "check"} /> Connected to qBittorrent {testQbt.data.version}.{" "}
+                {testQbt.data.warning || (testQbt.data.import_path && <>Pullarr can read <code>{testQbt.data.import_path}</code>.</>)}
               </span>
             )}
           </div>

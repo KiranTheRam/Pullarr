@@ -23,6 +23,7 @@ from ..db import session_scope
 from ..download.coordination import importing_download, _importing_downloads
 from ..download.ddl import DownloadCancelled, download_release
 from ..download.clients import CLIENT_NAMES, client_enabled, create_client, selected_client
+from ..download.qbittorrent import category_path
 from ..download.torrent import (
     TorrentAlreadyExists, TorrentClientError, fetch_torrent, magnet_btih_hex, normalize_btih,
 )
@@ -62,6 +63,7 @@ from ..util import (
     publication_span,
     release_covers_issue,
     release_matches_edition,
+    release_title_keys,
     release_title_matches,
     standalone_issue_for_release,
     year_distance,
@@ -268,7 +270,7 @@ async def link_sources(
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     # Empty normalized strings would match everything; skip them.
-    wanted = {nt for t in titles if (nt := normalize_title(t))}
+    wanted = release_title_keys(*titles)
     for src in registry.enabled_ddl_sources(values):
         key = (series.id, src.name)
         if (src.name in linked or source_cooldown_remaining(src.name)
@@ -290,7 +292,7 @@ async def link_sources(
                 search_failed = True
                 break
             for cand in candidates:
-                cand_titles = {n for t in [cand.title, *cand.alt_titles] if (n := normalize_title(t))}
+                cand_titles = release_title_keys(cand.title, *cand.alt_titles)
                 if wanted & cand_titles:
                     match = cand
                     break
@@ -381,20 +383,16 @@ async def scan_series_folder(session: AsyncSession, series: Series, *, save: boo
     already on disk as owned (so they aren't re-downloaded).
 
     With ``save=False`` a detached series is updated in memory only."""
-    from ..library.scanner import find_existing_folder, resolve_folders, scan_series, scan_series_async
+    from ..library.folders import adopt_missing_folder
+    from ..library.scanner import resolve_folders, scan_series, scan_series_async
 
     if series.root_folder is None:
         return
     if reason := await library_root_unavailable(session, series):
         raise LibraryUnavailableError(reason)
     root = Path(series.root_folder.path)
-    extras = [f.path for f in series.extra_folders]
-    folders = resolve_folders(root, series, extras)
-    if not extras and not await run_in_threadpool(folders[0].exists):
-        found = await run_in_threadpool(find_existing_folder, root, series)
-        if found:
-            series.folder_name = found
-            folders = resolve_folders(root, series, extras)
+    await adopt_missing_folder(session, root, series)
+    folders = resolve_folders(root, series, [f.path for f in series.extra_folders])
     expect_content = await root_expects_content(session, series)
     if save:
         result = await scan_series_async(
@@ -601,12 +599,11 @@ async def find_release_for_issue(
     """Best release for one issue: (source_name, release), by priority.
     Used by interactive search-driven grabs."""
     links = {sl.source_name: sl for sl in series.source_links}
-    wanted_titles = {nt for t in _titles_of(series) if (nt := normalize_title(t))}
     for src in registry.enabled_ddl_sources(values):
         link = links.get(src.name)
         if link is None:
             continue
-        wanted_titles.add(normalize_title(link.external_id))
+        wanted_titles = release_title_keys(*_titles_of(series), link.external_id)
         if source_cooldown_remaining(src.name):
             continue
         try:
@@ -707,7 +704,7 @@ async def submit_torrent(
         else:
             category = values["qbittorrent_category"]
             base = await client.default_save_path()
-            save_path = f"{base.rstrip('/')}/{category}" if base else None
+            save_path = category_path(base, category)
             await client.ensure_category(category, save_path)
             if torrent_data is not None:
                 await client.add_torrent(torrent_data, category=category, save_path=save_path)
@@ -1478,7 +1475,6 @@ async def grab_missing_issues(
             exhausted.setdefault((dl.source_name, dl.payload), set()).update(dl.undelivered)
 
     links = {sl.source_name: sl for sl in series.source_links}
-    wanted_titles = {nt for t in _titles_of(series) if (nt := normalize_title(t))}
     if straggler_cap and len(wanted) > straggler_cap:
         # Rotate the bounded fallback across the backlog, even after restart.
         offset = (series.search_offset or 0) % len(wanted)
@@ -1498,7 +1494,7 @@ async def grab_missing_issues(
         if link is None:
             note(f"{src.name}: not linked to this series (use Edit sources to pick its listing)", problem=True)
             continue
-        wanted_titles.add(normalize_title(link.external_id))
+        wanted_titles = release_title_keys(*_titles_of(series), link.external_id)
 
         if cooldown := source_cooldown_remaining(src.name):
             note(f"{src.name}: skipped, pausing for {max(1, round(cooldown / 60))} min after a source error", problem=True)

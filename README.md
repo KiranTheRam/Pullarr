@@ -84,6 +84,10 @@ First-run checklist, in the pullarr UI:
    traffic. Leave it blank for a direct connection.
 4. **Add New**: search a title, pick a root folder, add. Issues appear after
    the automatic ComicVine sync (a few seconds).
+   Use `Batman (2016)` to specify a start year. A bare year can be part of
+   the title, as in `Wonder Woman 1984`. Filter the returned editions by
+   publisher and start year. **Open in library** goes straight to a series
+   you already have. Back restores the search and filters.
 5. **Optional Metron**: create an account at <https://metron.cloud>, enter the
    username/password under Settings → Metadata enrichment, and test it.
 
@@ -523,6 +527,18 @@ Search Releases combines GetComics and torrent results, with source labels, size
 and seeder/leecher counts. Both magnets and torrent-file links are supported.
 Pullarr copies completed files into the library so the download client can keep
 seeding. Mount the download directory at the same path in both services.
+In the qBittorrent section, **Test Connection** checks whether Pullarr can
+read the default save folder plus the selected category. For example, if
+qBittorrent saves to `/downloads` and uses the `comics` category, mount
+`/downloads/comics` at that same path in Pullarr. A read-only bind
+mount is sufficient. The test does not create the folder or add a torrent.
+
+For finished or cancelled runs with complete dates, **Search releases**
+keeps direct releases dated more than a year outside the run behind
+**Show releases outside this run’s dates**. If the usual GetComics search
+finds no candidates within that window, Pullarr tries the first issue's
+publication year once. This applies to interactive series searches only.
+Custom queries and automatic monitoring keep their own search rules.
 
 Under **Settings → Download Client — Transmission**, enter the full RPC URL
 (for example, `http://transmission:9091/transmission/rpc`) and RPC credentials

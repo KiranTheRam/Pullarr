@@ -151,6 +151,7 @@ class SeriesBulkRefreshIn(SeriesBulkIn):
 class FolderPreviewIn(BaseModel):
     """Ask which folder a prospective ComicVine volume would use before add."""
     root_folder_id: int
+    comicvine_id: int | None = None
     title: str
     year: int | None = None
     alt_titles: list[str] = Field(default_factory=list)
@@ -191,6 +192,7 @@ class MetadataResult(BaseModel):
     genres: list[str]
     total_issues: int | None
     in_library: bool = False
+    library_id: int | None = None
 
 
 class ReleaseOut(BaseModel):
@@ -207,6 +209,7 @@ class ReleaseOut(BaseModel):
     size_text: str = ""
     year: int | None = None
     year_span: tuple[int, int] | None = None
+    outside_run: bool = False
     posted_at: datetime | None = None
     size_bytes: int = 0
     seeders: int = 0
@@ -300,6 +303,7 @@ class TorrentClientTestIn(BaseModel):
     url: str
     username: str
     password: str
+    category: str | None = None
 
 class WebhookTestIn(BaseModel):
     url: str

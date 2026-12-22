@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from .. import kavita, notifications, settings_service
 from ..db import get_session
-from ..download.qbittorrent import QbtError, test_connection
+from ..download.qbittorrent import QbtError, category_path, import_path_warning, test_connection
 from ..download.torrent import TorrentClientError
 from ..download.transmission import TransmissionClient
 from ..metadata.comicvine import ComicVineError, provider as comicvine
@@ -94,17 +95,23 @@ async def webhook_test(body: WebhookTestIn, session: AsyncSession = Depends(get_
 
 @router.post("/qbittorrent/test")
 async def qbt_test(body: TorrentClientTestIn, session: AsyncSession = Depends(get_session)):
+    current = await settings_service.get_all(session)
+    category = current["qbittorrent_category"] if body.category is None else body.category
+    if not category.strip():
+        raise HTTPException(422, "qBittorrent category cannot be empty")
     password = body.password
     if password == MASK:
         password = retained_secret(
-            await settings_service.get_all(session), "qbittorrent_password",
+            current, "qbittorrent_password",
             {"qbittorrent_url": body.url, "qbittorrent_username": body.username},
         )
     try:
-        version = await test_connection(body.url, body.username, password)
+        version, base = await test_connection(body.url, body.username, password)
     except QbtError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"ok": True, "version": version}
+    path = category_path(base, category)
+    warning = await run_in_threadpool(import_path_warning, path)
+    return {"ok": True, "version": version, "import_path": path, "warning": warning}
 
 
 @router.post("/transmission/test")
