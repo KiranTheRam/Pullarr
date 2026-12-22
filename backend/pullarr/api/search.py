@@ -12,7 +12,7 @@ from ..models import Issue, Series
 from ..schemas import MetadataResult, ReleaseOut, ReleaseSearchOut
 from ..sources import registry
 from ..sources.base import SourceRelease
-from ..util import normalize_title, release_covers_issue, release_title_matches, strip_issue_suffix
+from ..util import normalize_title, release_covers_issue, release_title_keys, release_title_matches, strip_issue_suffix
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -100,10 +100,10 @@ def _year_search_match(release: SourceRelease, series: Series, wanted: set[str],
     if not release_title_matches(release.title, wanted):
         # "New Avengers Vol. 3 #1–33 (2013-2015)" uses Vol. 3 for
         # the run. Accept this only in manual search, with matching dates.
-        prefix = normalize_title(strip_issue_suffix(release.title))
+        prefixes = release_title_keys(strip_issue_suffix(release.title))
         if (not release.volume_number or release.issue_end is None
                 or release.year_span != years or not any(
-                    prefix == f"{title} {marker} {release.volume_number}"
+                    f"{title} {marker} {release.volume_number}" in prefixes
                     for title in wanted for marker in ("vol", "volume", "v")
                 )):
             return False
@@ -145,16 +145,14 @@ async def search_releases(
     attempted = 0
     succeeded = 0
     links = {sl.source_name: sl for sl in series.source_links}
-    wanted = {normalize_title(series.title)}
-    wanted.update(normalize_title(t) for t in series.alt_titles.split("\n") if t)
-    wanted.discard("")
+    wanted = release_title_keys(series.title, *series.alt_titles.splitlines())
     years = _run_years(series) if issue is None else None
 
     for src in registry.enabled_ddl_sources(values):
         attempted += 1
         link = links.get(src.name)
         term = link.external_id if link else series.title
-        source_titles = wanted | {normalize_title(term)}
+        source_titles = wanted | release_title_keys(term)
         try:
             if issue is not None:
                 issue_term = issue.display_number or f"{issue.number:g}"

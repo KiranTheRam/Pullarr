@@ -336,18 +336,32 @@ def collected_volume_span(title: str) -> tuple[int, int] | None:
 _COLLECTED_TITLE_MARKERS = ("vol", "volume", "tpb", "hc", "hardcover", "omnibus")
 
 
+def release_title_keys(*titles: str) -> set[str]:
+    """Cross-source spellings. Keep punctuation-only separators as before,
+    and allow a standalone ampersand to be spelled out. Never drop "and"
+    from a title that uses the actual word."""
+    keys = set()
+    for title in titles:
+        keys.add(normalize_title(title))
+        if "&" in title:
+            keys.add(normalize_title(re.sub(r"(?<!\S)&(?!\S)", "and", title)))
+    keys.discard("")
+    return keys
+
+
 def release_title_matches(title: str, wanted_titles: set[str]) -> bool:
     """Whether a release is for one of the wanted series titles. Collected
     editions keep the base title and append a volume/format marker
     ("Avengers – Time Runs Out Vol. 1 – 4"); numbered issues must match
     exactly so similarly named series do not bleed into one another."""
-    parsed = normalize_title(strip_issue_suffix(title))
-    if parsed in wanted_titles:
+    keys = release_title_keys(strip_issue_suffix(title))
+    if keys & wanted_titles:
         return True
     if parse_filename(title).issue is not None:
         return False
     return any(
         parsed == f"{wanted} {marker}" or parsed.startswith(f"{wanted} {marker} ")
+        for parsed in keys
         for wanted in wanted_titles if wanted
         for marker in _COLLECTED_TITLE_MARKERS
     )
@@ -396,9 +410,8 @@ def standalone_issue_for_release(series, title: str, *, year: int | None = None)
         return None
     if re.search(r"\b(collection|omnibus|compendium|box\s+set)\b", title, re.I):
         return None
-    wanted = {normalize_title(series.title)}
-    wanted.update(normalize_title(t) for t in (series.alt_titles or "").split("\n") if t)
-    if normalize_title(strip_issue_suffix(title)) not in wanted:
+    wanted = release_title_keys(series.title, *(series.alt_titles or "").splitlines())
+    if not release_title_keys(strip_issue_suffix(title)) & wanted:
         return None
     year = parse_year(title) or year
     expected_year = issue.released_at.year if issue.released_at else series.year
