@@ -111,7 +111,9 @@ export function InteractiveSearch({
     queryKey: ["releases", params],
     queryFn: () => api.get<ReleaseSearch>(`/search/releases?${params}&include_source_status=true`),
   });
-  const data = result?.releases;
+  const [showOtherYears, setShowOtherYears] = useState(false);
+  const otherYears = result?.releases.filter((r) => r.outside_run).length ?? 0;
+  const data = useMemo(() => result?.releases.filter((r) => showOtherYears || !r.outside_run), [result, showOtherYears]);
 
   const [activeSource, setActiveSource] = useState("");
   const [selectedDdl, setSelectedDdl] = useState<Set<string>>(() => new Set());
@@ -205,18 +207,31 @@ export function InteractiveSearch({
 
   return (
     <Modal title={`Search — ${title}`} onClose={onClose}>
-      <form className="form-row" onSubmit={(event) => { event.preventDefault(); if (query.trim() === submittedQuery) refetch(); else setSubmittedQuery(query.trim()); }}>
+      <form className="form-row" onSubmit={(event) => {
+        event.preventDefault();
+        if (query.trim() === submittedQuery) refetch();
+        else {
+          setShowOtherYears(false);
+          setSelectedDdl(new Set());
+          setActiveSource("");
+          setSubmittedQuery(query.trim());
+        }
+      }}>
         <input type="text" aria-label="Search query" placeholder="Automatic query (or enter your own)" value={query} onChange={(event) => setQuery(event.target.value)} />
         <button className="btn" type="submit">Search</button>
       </form>
       {result?.warnings.map((warning) => <div className="error-banner" role="status" key={warning}>{warning} <button className="btn sm" onClick={() => refetch()}>Retry search</button></div>)}
+      {otherYears > 0 && <label className="editor-checkbox">
+        <input type="checkbox" checked={showOtherYears} onChange={(event) => setShowOtherYears(event.target.checked)} />
+        Show releases outside this run’s dates ({otherYears})
+      </label>}
       {isLoading ? (
         <Spinner />
       ) : isError ? (
         <QueryError error={error} retry={() => refetch()} />
       ) : !data || data.length === 0 ? (
         <p style={{ color: "var(--text-dim)" }}>
-          No matching releases found from the sources that responded.
+          {otherYears ? "Only releases outside this run’s dates were found." : "No matching releases found from the sources that responded."}
         </p>
       ) : (
         <>
@@ -290,12 +305,13 @@ export function InteractiveSearch({
                       r.title
                     )}
                     <span className="tag">{r.source_name}</span>
+                    {r.outside_run && <span className="pill orange">Outside run dates</span>}
                     {r.issue_end != null && r.issue_number != null && (
                       <span className="tag" title="One file covering multiple issues">
                         covers #{r.issue_number}–{r.issue_end}
                       </span>
                     )}
-                    {r.issue_end == null && r.volume_number != null && (
+                    {r.issue_number == null && r.volume_number != null && (
                       <span className="tag" title="Collected edition (TPB)">TPB</span>
                     )}
                   </td>

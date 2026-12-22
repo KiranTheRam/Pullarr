@@ -266,8 +266,7 @@
   .priority-arrows button { min-width: 32px; min-height: 32px; }
   .search-result { gap: 12px; padding: 12px; }
   .search-result img { width: 68px; height: 102px; flex-shrink: 0; }
-  .search-result > div { min-width: 0; }
-  .search-result > div:last-child:not(:nth-child(2)) { flex-basis: 100%; }
+  .metadata-filters select { flex: 1 1 130px; min-width: 0; }
   .editor-fields, .editor-fields label { min-width: 0; max-width: 100%; }
   .editor-fields label { width: 100%; }
   .editor-fields select, .editor-fields input { width: 100%; }
