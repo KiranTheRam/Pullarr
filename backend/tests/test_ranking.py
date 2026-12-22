@@ -224,3 +224,11 @@ async def test_small_limit_uses_one_request():
     results = await _provider().search("batman", limit=1)
     assert len(results) == 1
     assert route.calls[0].request.url.params["limit"] == "1"
+
+
+def test_bare_year_prioritizes_the_full_title_even_when_only_a_regional_edition_matches():
+    runs = [_vol(1, "Superman", 1939, "DC Comics", 488),
+            _vol(2, "Superman 1978", 2022, "ECC Ediciones", 1)]
+    assert _ids(rank_results("Superman 1978", runs)) == [2, 1]
+    assert _ids(rank_results("Superman (1978)", runs)) == [1, 2]
+    assert split_query_year("WW1984") == ("WW1984", None)

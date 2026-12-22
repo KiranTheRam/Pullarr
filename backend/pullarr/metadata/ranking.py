@@ -169,10 +169,10 @@ def rank_results(query: str, results: list[SeriesMetadata]) -> list[SeriesMetada
         position, meta = item
         return (
             _match_tier(meta, wanted, words),
-            is_regional_edition(meta),
             # "Wonder Woman 1984" is a title. Parentheses explicitly
             # request a publication year instead.
             bare_year and normalize_title(meta.title) != literal,
+            is_regional_edition(meta),
             year is not None and meta.year != year,
             -(meta.total_issues or 0),
             position,
