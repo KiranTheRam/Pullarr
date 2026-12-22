@@ -107,7 +107,7 @@ _DESCRIPTION_PREFIX = 240
 
 # "(2015)" or a bare trailing year; 1602/2099-style title numbers fall
 # outside the accepted range
-_TRAILING_YEAR = re.compile(r"^(?P<title>.*?\S)\s*(?:\((?P<paren>\d{4})\)|(?P<bare>\d{4}))\s*$")
+_TRAILING_YEAR = re.compile(r"^(?P<title>.*?\S)(?:\s*\((?P<paren>\d{4})\)|\s+(?P<bare>\d{4}))\s*$")
 
 
 def split_query_year(query: str) -> tuple[str, int | None]:
@@ -157,7 +157,11 @@ def _match_tier(meta: SeriesMetadata, wanted: set[str], words: list[str]) -> int
 def rank_results(query: str, results: list[SeriesMetadata]) -> list[SeriesMetadata]:
     """Best match first; see the module docstring for the ordering."""
     title_query, year = split_query_year(query)
-    wanted = {normalize_title(query), normalize_title(title_query)}
+    literal = normalize_title(query)
+    bare_year = year is not None and not query.rstrip().endswith(")")
+    wanted = {normalize_title(title_query)}
+    if bare_year:
+        wanted.add(literal)
     wanted.discard("")
     words = normalize_title(title_query).split()
 
@@ -166,6 +170,9 @@ def rank_results(query: str, results: list[SeriesMetadata]) -> list[SeriesMetada
         return (
             _match_tier(meta, wanted, words),
             is_regional_edition(meta),
+            # "Wonder Woman 1984" is a title. Parentheses explicitly
+            # request a publication year instead.
+            bare_year and normalize_title(meta.title) != literal,
             year is not None and meta.year != year,
             -(meta.total_issues or 0),
             position,

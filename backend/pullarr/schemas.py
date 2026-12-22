@@ -191,6 +191,7 @@ class MetadataResult(BaseModel):
     genres: list[str]
     total_issues: int | None
     in_library: bool = False
+    library_id: int | None = None
 
 
 class ReleaseOut(BaseModel):
@@ -207,6 +208,7 @@ class ReleaseOut(BaseModel):
     size_text: str = ""
     year: int | None = None
     year_span: tuple[int, int] | None = None
+    outside_run: bool = False
     posted_at: datetime | None = None
     size_bytes: int = 0
     seeders: int = 0
