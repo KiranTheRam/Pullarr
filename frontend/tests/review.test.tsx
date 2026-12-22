@@ -158,6 +158,37 @@ test("Torznab settings support multiple indexers and preserve masked API keys", 
   expect(indexers[1].name).toBe("French comics");
 });
 
+test("Prowlarr import adds only usable indexers that are not there yet", async () => {
+  const existing = { id: "old", name: "Old", url: "http://prowlarr:9696/1/api", api_key: "••••••••", categories: "7030", search_type: "search", enabled: true };
+  vi.mocked(api.get).mockImplementation(async (path) =>
+    path === "/settings" ? { torznab_indexers: JSON.stringify([existing]) } : []);
+  vi.mocked(api.put).mockImplementation(async (_, body) => body);
+  vi.mocked(api.post).mockResolvedValue([
+    { name: "Old", url: existing.url, categories: "7030", enabled: true },
+    { name: "Comics", url: "http://prowlarr:9696/2/api", categories: "7030", enabled: true },
+    { name: "Nyaa.si", url: "http://prowlarr:9696/3/api", categories: "7000", enabled: true },
+    { name: "TV only", url: "http://prowlarr:9696/4/api", categories: "", enabled: true },
+    { name: "Paused", url: "http://prowlarr:9696/5/api", categories: "7030", enabled: false },
+  ]);
+  mount(<Settings />);
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText("Prowlarr URL"), "http://prowlarr:9696");
+  await user.type(screen.getByLabelText("Prowlarr API key"), "prowlarr-key");
+  await user.click(screen.getByRole("button", { name: "Load indexers" }));
+  await screen.findByText("Has no comics or books category");
+  expect(api.post).toHaveBeenCalledWith("/settings/prowlarr/indexers", { url: "http://prowlarr:9696", api_key: "prowlarr-key" });
+  expect(screen.queryByRole("button", { name: "Add TV only" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add Paused" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Add all 2" }));
+  expect(screen.queryByRole("button", { name: "Add Comics" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(api.put).toHaveBeenCalled());
+  const saved = JSON.parse((vi.mocked(api.put).mock.calls[0][1] as Record<string, string>).torznab_indexers);
+  expect(saved.map((i: Record<string, string>) => [i.name, i.api_key, i.categories])).toEqual([
+    ["Old", "••••••••", "7030"], ["Comics", "prowlarr-key", "7030"], ["Nyaa.si", "prowlarr-key", "7000"],
+  ]);
+});
+
 test("release search accepts a manual query and grabs torrent files with the issue context", async () => {
   const { InteractiveSearch } = await import("../src/pages/SeriesDetail");
   const release = { kind: "torrent", source_name: "Prowlarr / French tracker", title: "Batman T03", magnet: "http://prowlarr/download/1", size_bytes: 123, seeders: 8, leechers: 2 };

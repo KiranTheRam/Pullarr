@@ -522,6 +522,13 @@ such as `http://prowlarr:9696/all/api`. The default category is comics (`7030`);
 you can enter other category IDs separated by commas. Use `search`, or `book` if
 supported by your indexer. API keys are masked after saving.
 
+**Import from Prowlarr** in the same section fills these in for you: enter its
+address and API key, load its torrent indexers, and add the ones you want. This is
+a one-time copy, so load them again after adding indexers in Prowlarr. Each gets
+the category it offers: comics (`7030`), or books (`7000`) when it has no comics
+category. Prowlarr returns nothing, without an error, for a category an indexer
+lacks.
+
 Enable and configure qBittorrent or Transmission to search and grab torrents.
 Search Releases combines GetComics and torrent results, with source labels, size,
 and seeder/leecher counts. Both magnets and torrent-file links are supported.

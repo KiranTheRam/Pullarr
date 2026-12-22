@@ -15,6 +15,8 @@ from ..schemas import (
     KavitaTestIn,
     KavitaTestOut,
     MetronTestIn,
+    ProwlarrImportIn,
+    ProwlarrIndexerOut,
     TorrentClientTestIn,
     WebhookTestIn,
 )
@@ -91,6 +93,18 @@ async def webhook_test(body: WebhookTestIn, session: AsyncSession = Depends(get_
     if not ok:
         raise HTTPException(400, "Webhook endpoint rejected the test event or is unreachable")
     return {"ok": True}
+
+
+@router.post("/prowlarr/indexers", response_model=list[ProwlarrIndexerOut])
+async def prowlarr_indexers(body: ProwlarrImportIn):
+    """List Prowlarr's torrent indexers for the settings page to add. The
+    connection itself is not saved."""
+    from ..sources.prowlarr import ProwlarrError, list_indexers
+
+    try:
+        return await list_indexers(body.url, body.api_key)
+    except ProwlarrError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/qbittorrent/test")

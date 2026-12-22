@@ -6,15 +6,31 @@ import { api, browserAuthMode, updateBrowserLogin } from "../api/client";
 import type {
   ApiKey,
   KavitaTestResult,
+  ProwlarrIndexer,
   RootFolder,
   Settings as SettingsType,
 } from "../api/types";
 import { FolderBrowser } from "../components/FolderBrowser";
+import { ProwlarrImport } from "../components/ProwlarrImport";
 import { QueryError, Spinner, Toggle, Toolbar } from "../components/common";
 
 interface TorznabConfig {
   id: string; name: string; url: string; api_key: string;
   categories: string; search_type: string; enabled: boolean;
+}
+
+const newIndexerId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/** Torznab entries for indexers picked from Prowlarr. Names must be unique. */
+export function importedIndexers(existing: TorznabConfig[], found: ProwlarrIndexer[], apiKey: string): TorznabConfig[] {
+  const names = new Set(existing.map((entry) => entry.name));
+  return found.map(({ name, url, categories }) => {
+    let unique = name;
+    for (let n = 1; names.has(unique); n++) unique = `${name} (Prowlarr${n > 1 ? ` ${n}` : ""})`;
+    names.add(unique);
+    return { id: newIndexerId(), name: unique, url, api_key: apiKey, categories, search_type: "search", enabled: true };
+  });
 }
 
 function TorznabSettings({ form, setForm }: { form: SettingsType; setForm: (value: SettingsType) => void }) {
@@ -36,7 +52,9 @@ function TorznabSettings({ form, setForm }: { form: SettingsType; setForm: (valu
         <button className="btn sm" onClick={() => update(entries.filter((_, i) => i !== index))}>Remove indexer</button>
       </fieldset>;
     })}
-    <button className="btn" onClick={() => update([...entries, { id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join(""), name: "", url: "", api_key: "", categories: "7030", search_type: "search", enabled: true }])}>Add Torznab indexer</button>
+    <button className="btn" onClick={() => update([...entries, { id: newIndexerId(), name: "", url: "", api_key: "", categories: "7030", search_type: "search", enabled: true }])}>Add Torznab indexer</button>
+    <ProwlarrImport addedUrls={entries.map((entry) => entry.url)}
+      onAdd={(found, apiKey) => update([...entries, ...importedIndexers(entries, found, apiKey)])} />
     <div className="form-row"><label htmlFor="torrent-templates">Default query templates</label><textarea id="torrent-templates" value={form.torrent_query_templates ?? "{series} {issue}"} onChange={(e) => setForm({ ...form, torrent_query_templates: e.target.value })} /></div>
     <p className="section-hint">One variant per line. Tokens: {"{series}, {issue}, {year}"}; padding: {"{issue:03d}"}. Example: {"{series} Tome {issue}"} or {"{series} T{issue:02d}"}. Override these on a series page. Automatic grabs require the rendered title and issue query to match the release title.</p>
   </div>;
