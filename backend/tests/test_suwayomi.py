@@ -357,3 +357,15 @@ async def test_connection_test_and_password_handling(serve, session):
         await settings_api.suwayomi_test(SuwayomiTestIn(
             url="http://elsewhere", auth="basic", username="u", password=settings_api.MASK), session)
     assert caught.value.status_code == 422
+
+
+@pytest.mark.parametrize("headers, error, message", [
+    ({"WWW-Authenticate": "Basic"}, suwayomi.SuwayomiAuthError, "rejected the login"),
+    ({}, suwayomi.SuwayomiError, "check its URL"),
+])
+async def test_a_rejected_basic_login_is_not_mistaken_for_a_wrong_address(headers, error, message):
+    # v2.4.2373 answers both with 404
+    with respx.mock:
+        respx.post(f"{URL}/api/graphql").mock(return_value=httpx.Response(404, text="Not Found", headers=headers))
+        with pytest.raises(error, match=message):
+            await SuwayomiClient(Connection(URL, "basic", "u", "wrong")).list_sources()

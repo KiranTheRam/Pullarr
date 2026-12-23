@@ -154,6 +154,11 @@ def version_warning(version: str) -> str:
     return ""
 
 
+def _login_rejected(response: httpx.Response) -> bool:
+    # basic authentication answers 404 with a challenge instead of 401
+    return response.status_code == 401 or "www-authenticate" in response.headers
+
+
 class SuwayomiClient:
     """GraphQL and page requests to one server. Redirects are refused, so
     credentials only ever go to the configured address."""
@@ -197,7 +202,7 @@ class SuwayomiClient:
         except httpx.HTTPError:
             raise SuwayomiUnavailable("Cannot reach Suwayomi",
                                       "is unavailable: Suwayomi could not be reached") from None
-        if response.status_code == 401:
+        if _login_rejected(response):
             return {"unauthorized": True}
         if response.status_code >= 500:
             raise SuwayomiUnavailable(f"Suwayomi answered with HTTP {response.status_code}")
@@ -252,12 +257,12 @@ class SuwayomiClient:
                 headers={"User-Agent": USER_AGENT}, auth=self._basic(),
             ) as client:
                 response = await client.get(url, headers=headers)
-                if response.status_code == 401 and headers:
+                if _login_rejected(response) and headers:
                     headers = await self._headers(rejected=headers["Authorization"].removeprefix("Bearer "))
                     response = await client.get(url, headers=headers)
         except httpx.HTTPError:
             raise SuwayomiUnavailable("Suwayomi stopped answering during the download") from None
-        if response.status_code == 401:
+        if _login_rejected(response):
             raise SuwayomiAuthError("Suwayomi rejected the login")
         if not response.is_success:
             raise SuwayomiUnavailable(f"Suwayomi could not load a page (HTTP {response.status_code})")

@@ -568,6 +568,10 @@ the category it offers: comics (`7030`), or books (`7000`) when it has no comics
 category. Prowlarr returns nothing, without an error, for a category an indexer
 lacks.
 
+Automatic grabs need the release title to contain the rendered query, and most
+comic torrents pad the issue number (`Batman 002`). Add a second line under
+**Default query templates** to match those: `{series} {issue:03d}`.
+
 Enable and configure qBittorrent or Transmission to search and grab torrents.
 Search Releases combines GetComics and torrent results, with source labels, size,
 and seeder/leecher counts. Both magnets and torrent-file links are supported.
