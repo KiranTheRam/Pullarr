@@ -366,13 +366,13 @@ async def source_search(
     series_id: int, source_name: str, query: str,
     session: AsyncSession = Depends(get_session),
 ):
-    await _load(session, series_id)  # 404 if series missing
+    series = await _load(session, series_id)
     values = await registry.apply_settings(session)  # configures sources
     src = registry.configured_ddl_sources(values).get(source_name)
     if src is None:
         raise HTTPException(404, f"Unknown source {source_name!r}")
     try:
-        candidates = await src.search_series(query)
+        candidates = await src.suggest_series(query, series)
     except Exception as exc:
         from .search import _source_error
 

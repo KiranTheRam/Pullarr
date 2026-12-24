@@ -4,7 +4,7 @@ and ComicHubFree; server answers follow v2.4.2373."""
 import json
 import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -40,20 +40,22 @@ def isolated(monkeypatch):
         return None
 
     monkeypatch.setattr("pullarr.util.RateLimiter.acquire", acquire)
+    monkeypatch.setattr(suwayomi, "PAGE_RETRY_SECONDS", (0, 0))
     suwayomi._client.cache_clear()
     tasks._link_retry_at.clear()
     tasks._source_cooldown_until.clear()
 
 
-def entry(id, name):
-    return {"id": id, "url": f"/i/{id}", "realUrl": f"https://site.example/i/{id}", "name": name, "sourceOrder": id}
+def entry(id, name, added=None):
+    return {"id": id, "url": f"/i/{id}", "realUrl": f"https://site.example/i/{id}", "name": name, "sourceOrder": id,
+            "uploadDate": str(int(added.timestamp() * 1000)) if added else "0"}
 
 
 class Server:
     def __init__(self, listings=None, issues=(), title="Batman (2016)", fetched_at=None):
         self.listings = listings if listings is not None else [[title]]  # pages of titles
         self.issues, self.title, self.fetched_at = list(issues), title, fetched_at
-        self.asked, self.error = [], ""
+        self.asked, self.searched, self.error = [], [], ""
 
     def __call__(self, request):
         body = json.loads(request.content)
@@ -77,6 +79,8 @@ class Server:
         }.items():
             if operation in query:
                 self.asked.append(operation)
+                if operation == "fetchSourceManga":
+                    self.searched.append((v["query"], v["page"]))
                 if self.error:
                     return httpx.Response(200, json={"errors": [{"message": f"Exception while fetching data (/x) : {self.error}"}]})
                 return httpx.Response(200, json={"data": {operation.strip(" {("): answer()}})
@@ -122,6 +126,19 @@ def test_site_labels_become_release_titles(label, title):
     assert release_title("Batman", label) == title
 
 
+@pytest.mark.parametrize("name, year, label, expected", [
+    ("Superman", 2023, "Superman (2023-) #36", "#36"),
+    ("Absolute Wonder Woman", None, "(2024-) #19", "#19"),
+    ("Batman", 2016, "Batman (2016-) #Annual 2", "#Annual 2"),
+    ("Batman", 2016, "Batman #4", "#4"),
+    ("Batman", 2016, "Batman (2025-) #4", "Batman (2025-) #4"),  # another run's issue
+    ("Batman", 2016, "Batman Day 1", "Batman Day 1"),
+    ("Batman", 2016, "Issue #4", "Issue #4"),
+])
+def test_the_listing_repeated_in_front_of_an_entry_is_dropped(name, year, label, expected):
+    assert suwayomi.entry_label(name, year, label) == expected
+
+
 async def test_only_a_plain_issue_label_covers_that_issue(serve):
     names = ["Issue #1", "#1 Noir Edition", "1 Noir Edition", "Annual 1", "TPB 1 - I Am Gotham", "Full", "65.Deaths", "#65"]
     serve(Server(issues=[entry(i, n) for i, n in enumerate(names, 1)]))
@@ -154,14 +171,87 @@ async def test_only_a_plain_issue_label_covers_that_issue(serve):
     (["Batman (2016)"], None, None),
 ])
 def test_a_listing_must_be_clearly_the_same_run(titles, year, expected):
-    found = source().match_series([SourceSeries(NAME, t, t) for t in titles], {"batman"}, Series(title="Batman", year=year))
+    found = source().match_run([SourceSeries(NAME, t, t) for t in titles], {"batman"}, Series(title="Batman", year=year))
     assert (found.title if found else None) == expected
 
 
-def test_an_undated_listing_is_only_offered_never_linked_unattended():
-    series, listings = Series(title="Saga", year=2012), [SourceSeries(NAME, "s", "Saga")]
-    assert source().match_series(listings, {"saga"}, series) is listings[0]
-    assert source().match_series(listings, {"saga"}, series, unattended=True) is None
+MONTHLY = [datetime(2024, month, 9, tzinfo=timezone.utc) for month in range(1, 7)]
+
+
+@pytest.mark.parametrize("added, linked", [
+    ([day + timedelta(days=20) for day in MONTHLY], True),
+    ([MONTHLY[0]] * 2 + MONTHLY[2:5] + [datetime(2025, 6, 1, tzinfo=timezone.utc)], True),  # one late upload
+    ([day.replace(year=2016) for day in MONTHLY], False),       # an earlier run
+    ([MONTHLY[3]] * 6, False),                                  # added in one go, so the dates say nothing
+    (MONTHLY[:2], False),                                       # too few to tell
+    ([None] * 6, False),
+])
+async def test_an_undated_listing_is_linked_only_when_its_issues_came_out_with_the_series(serve, added, linked):
+    serve(Server(listings=[["Saga"]], title="Saga", issues=[entry(n, f"#{n}", day) for n, day in enumerate(added, 1)]))
+    series = Series(title="Saga", year=2024, issues=[
+        Issue(number=n, display_number=str(n), released_at=day) for n, day in enumerate(MONTHLY, 1)])
+    found = await source().find_series(["Saga"], series, unattended=True)
+    assert (found is not None) is linked
+    # a user who looks at the choice is still offered it
+    assert (await source().find_series(["Saga"], series)).title == "Saga"
+
+
+async def test_a_neighbouring_year_alone_does_not_link_unattended(serve):
+    """Daredevil relaunched in 2022 and again in 2023."""
+    def listing(year):
+        days = [day.replace(year=year) for day in MONTHLY]
+        return Server(listings=[["Daredevil (2023)"]], title="Daredevil (2023)",
+                      issues=[entry(n, f"#{n}", day) for n, day in enumerate(days, 1)])
+
+    series = Series(title="Daredevil", year=2022, issues=[
+        Issue(number=n, display_number=str(n), released_at=day.replace(year=2022)) for n, day in enumerate(MONTHLY, 1)])
+    serve(listing(2023))
+    assert await source().find_series(["Daredevil"], series, unattended=True) is None
+    assert (await source().find_series(["Daredevil"], series)).title == "Daredevil (2023)"
+    serve(listing(2022))
+    assert (await source().find_series(["Daredevil"], series, unattended=True)).title == "Daredevil (2023)"
+
+
+async def test_a_run_is_searched_by_title_and_year_first(serve):
+    server = serve(Server(listings=[["The Flash (2016)"]] * 9))
+    series = Series(title="The Flash", year=2016)
+    assert (await source().find_series(["The Flash"], series, unattended=True)).title == "The Flash (2016)"
+    assert server.searched == [("Flash 2016", 1)]
+
+
+async def test_a_leading_the_does_not_hide_a_listing(serve):
+    server = serve(Server(listings=[["Immortal Hulk"]]))
+    await source().find_series(["The Immortal Hulk"], Series(title="The Immortal Hulk", year=2018, issues=[]))
+    assert [query for query, _ in server.searched] == ["Immortal Hulk 2018", "The Immortal Hulk", "Immortal Hulk"]
+
+
+async def test_looking_by_hand_puts_the_series_own_run_first(serve):
+    server = serve(Server(listings=[["Batman (2011)"]]))
+    series = Series(title="Batman", year=2016)
+    await source().suggest_series("Batman", series)
+    assert [query for query, _ in server.searched] == ["Batman 2016", "Batman"]
+    server.searched.clear()
+    await source().suggest_series("Dark Knight", series)
+    assert [query for query, _ in server.searched] == ["Dark Knight"]
+
+
+@pytest.mark.parametrize("query, listings", [
+    ("Batman", ["Batman (2011)", "Batman (2016)"]),
+    ("Batman 2016", ["Batman (2016)"]),
+    ("Batman (2016)", ["Batman (2016)"]),
+    ("Batman 2029", ["Batman 2029"]),  # the year is part of this title
+])
+async def test_a_typed_year_picks_the_run(serve, monkeypatch, query, listings):
+    serve(Server(listings=[["Batman (2011)", "Batman (2016)", "Batman 2029", "Batman Beyond"]]))
+    site, read = source(), []
+
+    async def list_releases(external_id):
+        read.append(external_id.removeprefix("/m/"))
+        return []
+
+    monkeypatch.setattr(site, "list_releases", list_releases)
+    await site.search_releases(query)
+    assert read == listings
 
 
 async def test_search_reads_past_the_first_page_and_lists_exact_titles_first(serve):
@@ -199,13 +289,28 @@ async def test_pages_are_packed_into_a_cbz(serve, tmp_path):
 
 @pytest.mark.parametrize("page, message", [
     (httpx.Response(200, content=b"<html>blocked</html>"), "page 1 of 2 is not an image"),
-    (httpx.Response(302, headers={"Location": "http://elsewhere/"}), "could not load a page"),
+    (httpx.Response(302, headers={"Location": "http://elsewhere/"}), "did not deliver page 1 of 2"),
 ])
 async def test_a_bad_page_fails_the_download_and_leaves_nothing(serve, tmp_path, page, message):
     serve(Server(issues=[entry(1, "#1")]), page)
     with pytest.raises(RuntimeError, match=message):
         await download_release(source(), EXTERNAL_ID, tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+async def test_a_page_that_fails_once_is_asked_for_again(serve, tmp_path):
+    serve(Server(issues=[entry(1, "#1")]))
+    ok = httpx.Response(200, content=JPEG)
+    pages = respx.get(url__startswith=f"{URL}/api/v1/").mock(side_effect=[ok, httpx.Response(500), ok])
+    assert [p.name for p in (await download_release(source(), EXTERNAL_ID, tmp_path)).iterdir()] == ["Batman #1.cbz"]
+    assert pages.call_count == 3
+
+
+async def test_an_issue_whose_images_are_gone_is_given_up_quickly(serve, tmp_path, monkeypatch):
+    monkeypatch.setattr(suwayomi, "PAGE_RETRY_SECONDS", (0, 3600))
+    serve(Server(issues=[entry(1, "#1")]), httpx.Response(500, text="Server Error"))
+    with pytest.raises(RuntimeError, match="did not deliver page 1 of 2"):
+        await download_release(source(), EXTERNAL_ID, tmp_path)
 
 
 async def test_a_list_refresh_during_a_download_never_mixes_issues(serve, tmp_path):
@@ -290,6 +395,25 @@ async def test_an_unlinked_fallback_is_mentioned_but_is_not_a_problem(serve, ses
     assert any("Comics (EN): not linked" in n for n in notes) and not problems
 
 
+async def test_an_issue_without_images_does_not_pause_its_site(serve, session):
+    serve(Server(issues=[entry(1, "#1")]), httpx.Response(500, text="Server Error"))
+    series = await load(session)
+    dl = await tasks.enqueue_direct(session, series, series.issues[0], NAME, EXTERNAL_ID, "Batman #1")
+    await tasks._run_direct_download(session, dl)
+    assert dl.status == DownloadStatus.FAILED and "did not deliver page 1 of 2" in dl.error
+    assert not tasks.source_cooldown_remaining(NAME)
+
+
+async def test_a_site_behind_cloudflare_is_named_and_left_alone_for_a_while(serve, session):
+    server = serve(Server())
+    server.error = "Cloudflare bypass currently disabled"
+    series = await load(session)
+    found = await releases(session, series_id=series.id, q="Batman", raises=True)
+    assert "Comics (EN) is blocked by Cloudflare" in found and "FlareSolverr" in found
+    await tasks.link_sources(session, series, values(auto_link=True))
+    assert tasks.source_cooldown_remaining(NAME)
+
+
 async def test_a_disabled_source_does_not_download(serve, session):
     serve(Server(issues=[entry(1, "#1")]))
     series = await load(session)
@@ -300,7 +424,11 @@ async def test_a_disabled_source_does_not_download(serve, session):
     assert dl.status == DownloadStatus.FAILED and "disabled" in dl.error
 
 
-async def releases(session, **query):
+async def releases(session, *, raises=False, **query):
+    if raises:
+        with pytest.raises(HTTPException) as caught:
+            await releases(session, **query)
+        return str(caught.value.detail)
     return await search_api.search_releases(**{
         "series_id": None, "issue_id": None, "q": None, "include_source_status": True, "session": session, **query})
 

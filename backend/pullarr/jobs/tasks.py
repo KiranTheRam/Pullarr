@@ -270,32 +270,19 @@ async def link_sources(
     monitor can start finding releases as soon as they appear."""
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
-    # Empty normalized strings would match everything; skip them.
-    wanted = release_title_keys(*titles)
     for src in registry.enabled_ddl_sources(values):
         key = (series.id, src.name)
         if (src.name in linked or not src.auto_link or source_cooldown_remaining(src.name)
                 or _link_retry_at.get(key, 0) > time.monotonic()):
             continue
-        match = None
-        search_failed = False
-        for query in titles[:4]:
-            if not normalize_title(query):
-                continue
-            try:
-                candidates = await src.search_series(query)
-            except Exception as exc:
-                _source_failed(src.name, exc)
-                _link_retry_at[key] = time.monotonic() + (
-                    SOURCE_COOLDOWN_SECONDS if is_transient_error(exc) else 24 * 60 * 60
-                )
-                log.debug("source %s linking failed (%s)", src.name, type(exc).__name__)
-                search_failed = True
-                break
-            match = src.match_series(candidates, wanted, series, unattended=True)
-            if match:
-                break
-        if search_failed:
+        try:
+            match = await src.find_series(titles, series, unattended=True)
+        except Exception as exc:
+            _source_failed(src.name, exc)
+            _link_retry_at[key] = time.monotonic() + (
+                SOURCE_COOLDOWN_SECONDS if is_transient_error(exc) else 24 * 60 * 60
+            )
+            log.debug("source %s linking failed (%s)", src.name, type(exc).__name__)
             continue
         if match is None and src.complete_listing:
             # A title isn't a listing. The site may add the series later.

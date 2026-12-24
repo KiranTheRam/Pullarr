@@ -155,7 +155,7 @@ async def search_releases(
         source_titles = wanted | release_title_keys(*(src.link_titles(link) if link else [term]))
         try:
             if src.complete_listing:
-                found = await _listing_releases(src, series, link, wanted, q)
+                found = await _listing_releases(src, series, link, q)
                 if issue is not None:
                     found = [r for r in found if release_covers_issue(r, issue, series)]
             elif issue is not None:
@@ -248,13 +248,13 @@ async def search_releases(
     return releases
 
 
-async def _listing_releases(src, series: Series, link, wanted: set[str], q: str | None):
+async def _listing_releases(src, series: Series, link, q: str | None):
     """A listing source's issues: from a typed title, the linked listing, or
     the one listing that is clearly this run."""
     if q and q.strip():
         return await src.search_releases(q.strip())
     if link is None:
-        link = src.match_series(await src.search_series(series.title), wanted, series)
+        link = await src.find_series([series.title, *filter(None, series.alt_titles.splitlines())], series)
     return await src.list_releases(link.external_id) if link else []
 
 

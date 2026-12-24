@@ -17,17 +17,21 @@ How this differs from a DDL site, and from what the server suggests:
   the server, without its download queue, and packed into a CBZ in staging.
 """
 
+import asyncio
 import json
 import re
 import time
+from collections import Counter
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 
 from .. import USER_AGENT
-from ..util import RateLimiter, normalize_title, parse_issue_number, release_title_keys
+from ..util import RateLimiter, as_utc, normalize_title, parse_issue_number, release_title_keys
 from .base import DDLSource, IssuePages, SourceRelease, SourceSeries, background_check
 
 PREFIX = "suwayomi:"
@@ -43,9 +47,12 @@ SAFE_VERSION = (2, 4, 2373)
 BACKGROUND_REFRESH_SECONDS = 6 * 3600
 GRAPHQL_TIMEOUT = 60.0
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
-# Sites list search results alphabetically, so a common title such as Batman
-# can start several pages in.
-SEARCH_PAGES = 5
+# Sites list search results alphabetically, and a common title such as Batman
+# fills several pages. Runs are looked up by title and year first, which
+# usually takes one request; this is for the rest.
+SEARCH_PAGES = 3
+# Waits before asking again for a page that failed.
+PAGE_RETRY_SECONDS = (2, 8, 20)
 
 ABOUT = "query { aboutServer { name version } }"
 SOURCES = "query { sources { nodes { id name displayName lang contentWarning } } }"
@@ -61,7 +68,7 @@ SEARCH = """mutation ($source: LongString!, $query: String, $page: Int!) {
 FIND_MANGA = """query ($source: LongString!, $url: String!) {
   mangas(condition: { sourceId: $source, url: $url }) { nodes { id title chaptersLastFetchedAt } }
 }"""
-_CHAPTER_FIELDS = "id url realUrl name sourceOrder"
+_CHAPTER_FIELDS = "id url realUrl name sourceOrder uploadDate"
 FETCH_CHAPTERS = f"""mutation ($manga: Int!) {{
   fetchMangaAndChapters(input: {{ id: $manga, fetchManga: false, fetchChapters: true }}) {{
     chapters {{ {_CHAPTER_FIELDS} }}
@@ -102,11 +109,25 @@ class SuwayomiUnavailable(SuwayomiError, ConnectionError):
     """Worth trying again soon (see util.is_transient_error)."""
 
 
+class SuwayomiBlocked(SuwayomiUnavailable):
+    """Cloudflare's browser check. Some sites always show it, others only
+    after many requests, so the source pauses like one that is down."""
+
+    public_reason = ("is blocked by Cloudflare. If that doesn't pass, the site needs FlareSolverr "
+                     "set up in Suwayomi")
+
+
+class SuwayomiPageError(SuwayomiError):
+    """One page could not be loaded. Suwayomi doesn't say why."""
+
+
 _HTTP_STATUS = re.compile(r"\bHTTP(?: error)?\s*:?\s*(\d{3})\b", re.I)
 _TIMEOUT = re.compile(r"time[d ]*\s*out|timeout|unable to resolve host|failed to connect|connection reset", re.I)
 
 
 def _extension_error(message: str) -> SuwayomiError:
+    if "cloudflare" in message.lower():
+        return SuwayomiBlocked("the site is blocked by Cloudflare")
     status = _HTTP_STATUS.search(message)
     if status:
         code = int(status[1])
@@ -265,7 +286,7 @@ class SuwayomiClient:
         if _login_rejected(response):
             raise SuwayomiAuthError("Suwayomi rejected the login")
         if not response.is_success:
-            raise SuwayomiUnavailable(f"Suwayomi could not load a page (HTTP {response.status_code})")
+            raise SuwayomiPageError(f"Suwayomi could not load a page (HTTP {response.status_code})")
         return response.content
 
     async def server_version(self) -> str:
@@ -290,13 +311,35 @@ class SuwayomiClient:
 _LISTING_YEAR = re.compile(r"\s*\(((?:19|20)\d{2})[^)]*\)\s*$")
 _ISSUE = re.compile(r"(?:issue\s*)?#?\s*(\d+(?:\.[a-z0-9]+)?)", re.I)
 _TRADE = re.compile(r"#?tpb\s*#?(\d+)(?![\d.])(?!.*\bpart\b)\s*[-–—:]?\s*(.*)", re.I)
+# The run a site names again in front of an entry: "(2024-) #19"
+_RUN_PREFIX = re.compile(r"\(((?:19|20)\d{2})[^)]*\)\s*(?=\S)")
 _WHOLE_BOOK = {"full", "one shot", "oneshot", "one-shot"}
+
+
+# Evidence that a listing without the run's exact year is that run. Metadata may only know an
+# issue's cover date, about two months after it came out.
+DATE_TOLERANCE = timedelta(days=75)
+MIN_SAME_DATES = 3
+MAX_SAME_DAY = 3
 
 
 def split_listing(title: str) -> tuple[str, int | None]:
     """A listing's name and the year its run started: "Batman (2016-)"."""
     match = _LISTING_YEAR.search(title)
     return (title[:match.start()].strip(), int(match[1])) if match else (title.strip(), None)
+
+
+def entry_label(name: str, year: int | None, label: str) -> str:
+    """An entry's label without the listing repeated in front of it, which
+    sites do for their newest issues: "Superman (2023-) #36" is "#36"."""
+    rest = label.strip()
+    if rest.lower().startswith(name.lower() + " "):
+        rest = rest[len(name):].strip()
+    run = _RUN_PREFIX.match(rest)
+    if run is None:
+        return rest if rest.startswith("#") else label
+    # another run's year means the entry is not this listing's issue
+    return rest[run.end():] if year is None or abs(int(run[1]) - year) <= 1 else label
 
 
 def release_title(name: str, label: str) -> str:
@@ -310,6 +353,23 @@ def release_title(name: str, label: str) -> str:
     if trade := _TRADE.fullmatch(label):
         return f"{name} Vol. {trade[1]} (TPB)" + (f" - {trade[2]}" if trade[2] else "")
     return f"{name} {label.lstrip('#').strip()}"
+
+
+def _released_together(entries: list[tuple[float, datetime]], series) -> bool:
+    """Whether a listing's issues came out when this series' issues did, given
+    as (issue number, date added). Relaunches repeat the numbers, never the
+    dates. Many entries on one day are an upload batch and say nothing."""
+    released = {i.number: as_utc(i.released_at) for i in series.issues if i.released_at}
+    per_day = Counter(added.date() for _, added in entries)
+    agree, differ = set(), 0
+    for number, added in entries:
+        if number not in released or per_day[added.date()] > MAX_SAME_DAY:
+            continue
+        if abs(added - released[number]) <= DATE_TOLERANCE:
+            agree.add(added.date())
+        else:
+            differ += 1
+    return len(agree) >= MIN_SAME_DATES and len(agree) > 2 * differ
 
 
 def _encode_id(manga_url: str, chapter_url: str) -> str:
@@ -339,6 +399,7 @@ class SuwayomiSource(DDLSource):
         self.auto_link = auto_link
         self.server = client
         self._limiter = _site_limiter(source_id)
+        self._slow_limiter = _slow_limiter(source_id)
         self._image_limiter = _image_limiter(source_id)
 
     @property
@@ -348,10 +409,18 @@ class SuwayomiSource(DDLSource):
     def link_titles(self, link) -> list[str]:
         return [split_listing(link.external_title)[0]]
 
-    async def search_series(self, query: str) -> list[SourceSeries]:
+    async def _pace(self) -> None:
+        """Wait for this request's turn. Linking a library or checking all of
+        it asks for hundreds of pages, and sites block that at reading speed."""
+        if background_check.get():
+            await self._slow_limiter.acquire()
+        await self._limiter.acquire()
+
+    async def _search_pages(self, query: str) -> AsyncIterator[dict[str, SourceSeries]]:
+        """Everything found so far, by address, after each page of results."""
         found: dict[str, SourceSeries] = {}
         for page in range(1, SEARCH_PAGES + 1):
-            await self._limiter.acquire()
+            await self._pace()
             result = (await self.server.query(
                 SEARCH, source=self.source_id, query=query, page=page)).get("fetchSourceManga") or {}
             before = len(found)
@@ -360,30 +429,70 @@ class SuwayomiSource(DDLSource):
                 if m.get("url") and title:
                     found.setdefault(str(m["url"]), SourceSeries(
                         self.name, str(m["url"]), title, url=_web_url(m), alt_titles=[]))
+            yield found
             if not result.get("hasNextPage") or len(found) == before:
                 break
+
+    async def search_series(self, query: str) -> list[SourceSeries]:
+        found: dict[str, SourceSeries] = {}
+        async for found in self._search_pages(query):
+            pass
         wanted = release_title_keys(split_listing(query)[0])
         # Stable: the site's own order within exact and other matches.
         return sorted(found.values(), key=lambda s: not release_title_keys(split_listing(s.title)[0]) & wanted)
 
-    def match_series(
-        self, candidates: list[SourceSeries], wanted: set[str], series, *, unattended: bool = False,
-    ) -> SourceSeries | None:
-        """The listing for this run of the title, or None if that's unclear."""
-        listings = [(split_listing(c.title), c) for c in candidates]
-        same = [(year, c) for (name, year), c in listings if release_title_keys(name) & wanted]
-        if series.year is not None:
-            near = [(abs(year - series.year), c) for year, c in same
-                    if year is not None and abs(year - series.year) <= 1]
-            best = min((distance for distance, _ in near), default=None)
-            nearest = [c for distance, c in near if distance == best]
-            if nearest:
-                return nearest[0] if len(nearest) == 1 else None
-        # Sites leave the year out of some listings. One that shares its title
-        # with others could be any run, and alone it is still only a guess.
-        if not unattended and len(same) == 1 and same[0][0] is None:
-            return same[0][1]
-        return None
+    async def suggest_series(self, query: str, series) -> list[SourceSeries]:
+        found = {}
+        if series.year and normalize_title(query) in release_title_keys(series.title):
+            found = {s.external_id: s for s in await self.search_series(f"{_bare(query)} {series.year}")}
+        for s in await self.search_series(query):
+            found.setdefault(s.external_id, s)
+        return list(found.values())
+
+    async def find_series(self, titles: list[str], series, *, unattended: bool = False) -> SourceSeries | None:
+        """The listing for this run, or None if that's unclear."""
+        wanted = release_title_keys(*titles)
+        named = [t for t in titles[:4] if normalize_title(t)]
+        queries = [f"{_bare(t)} {series.year}" for t in named[:1] if series.year]
+        queries += [query for t in named for query in (t, _bare(t))]
+        token = background_check.set(unattended or background_check.get())
+        try:
+            found: dict[str, SourceSeries] = {}
+            for query in dict.fromkeys(queries):
+                match = None
+                async for page in self._search_pages(query):
+                    found.update(page)
+                    match = self.match_run(list(found.values()), wanted, series)
+                    if match and split_listing(match.title)[1] == series.year:
+                        return match
+                # Relaunches can be a year apart, so with no exact year on any
+                # page the neighbouring one needs more evidence.
+                if match and (not unattended or await self._came_out_with(match, series)):
+                    return match
+            same = [s for s in found.values() if release_title_keys(split_listing(s.title)[0]) & wanted]
+            undated = [s for s in same if split_listing(s.title)[1] is None]
+            for s in undated[:3]:
+                if await self._came_out_with(s, series):
+                    return s
+        finally:
+            background_check.reset(token)
+        # One that shares its title with others could be any run, and alone it
+        # is still only a guess.
+        return undated[0] if not unattended and len(same) == 1 and undated else None
+
+    @staticmethod
+    def match_run(candidates: list[SourceSeries], wanted: set[str], series) -> SourceSeries | None:
+        """The listing with this title whose year is nearest the run's start."""
+        if series.year is None:
+            return None
+        near = [
+            (abs(year - series.year), c)
+            for (name, year), c in ((split_listing(c.title), c) for c in candidates)
+            if year is not None and abs(year - series.year) <= 1 and release_title_keys(name) & wanted
+        ]
+        best = min((distance for distance, _ in near), default=None)
+        nearest = [c for distance, c in near if distance == best]
+        return nearest[0] if len(nearest) == 1 else None
 
     async def _manga(self, url: str) -> dict:
         nodes = ((await self.server.query(FIND_MANGA, source=self.source_id, url=url))
@@ -395,21 +504,36 @@ class SuwayomiSource(DDLSource):
             )
         return nodes[0]
 
-    async def list_releases(self, external_id: str) -> list[SourceRelease]:
+    async def _entries(self, external_id: str) -> tuple[str, int | None, list[dict]]:
+        """A listing's name, year and entries, oldest first."""
         manga = await self._manga(external_id)
         if background_check.get() and _is_recent(manga.get("chaptersLastFetchedAt")):
             data = await self.server.query(STORED_CHAPTERS, manga=manga["id"])
             items = (data.get("chapters") or {}).get("nodes") or []
         else:
-            await self._limiter.acquire()
+            await self._pace()
             data = await self.server.query(FETCH_CHAPTERS, manga=manga["id"])
             items = (data.get("fetchMangaAndChapters") or {}).get("chapters") or []
         name, year = split_listing(str(manga.get("title") or ""))
+        items = [{**i, "name": entry_label(name, year, str(i.get("name") or ""))} for i in items if i.get("url")]
+        return name, year, sorted(items, key=lambda i: int(i.get("sourceOrder") or 0))
+
+    async def _came_out_with(self, listing: SourceSeries, series) -> bool:
+        name, _, items = await self._entries(listing.external_id)
+        dated = []
+        for item in items:
+            title = release_title(name, item["name"])
+            number = parse_issue_number(title[len(name):]) if title.startswith(f"{name} #") else None
+            added = _timestamp(item.get("uploadDate"))
+            if number is not None and added is not None:
+                dated.append((number, added))
+        return _released_together(dated, series)
+
+    async def list_releases(self, external_id: str) -> list[SourceRelease]:
+        name, year, items = await self._entries(external_id)
         releases = []
-        for item in sorted(items, key=lambda i: int(i.get("sourceOrder") or 0)):
-            if not item.get("url"):
-                continue
-            title = release_title(name, str(item.get("name") or ""))
+        for item in items:
+            title = release_title(name, item["name"])
             numbered = title.startswith(f"{name} #")
             trade = re.match(r" Vol\. (\d+) \(TPB\)", title[len(name):])
             releases.append(SourceRelease(
@@ -427,9 +551,14 @@ class SuwayomiSource(DDLSource):
 
     async def search_releases(self, query: str) -> list[SourceRelease]:
         """Everything in the listings with exactly this title, across runs."""
-        wanted = normalize_title(split_listing(query)[0])
-        listings = [s for s in await self.search_series(query)
-                    if normalize_title(split_listing(s.title)[0]) == wanted]
+        name, year = split_listing(re.sub(r"\s((?:19|20)\d{2})$", r" (\1)", query.strip()))
+        listings = []
+        for s in await self.search_series(f"{name} {year}" if year else name):
+            listed, start = split_listing(s.title)
+            # a year can also be part of the title: Blade Runner 2029
+            if (normalize_title(listed) == normalize_title(query)
+                    or normalize_title(listed) == normalize_title(name) and start in (None, year or start)):
+                listings.append(s)
         return [r for s in listings[:4] for r in await self.list_releases(s.external_id)]
 
     async def resolve_downloads(self, release_external_id: str) -> list[list[str]]:
@@ -443,7 +572,7 @@ class SuwayomiSource(DDLSource):
         if not nodes:
             raise SuwayomiError(f"{self.label} no longer lists this issue")
         chapter = nodes[0]
-        await self._limiter.acquire()
+        await self._pace()
         result = (await self.server.query(FETCH_PAGES, chapter=chapter["id"])).get("fetchChapterPages") or {}
         position = (result.get("chapter") or {}).get("sourceOrder")
         urls = [urljoin(self.server.base + "/", self._page_path(p)) for p in result.get("pages") or []]
@@ -451,8 +580,19 @@ class SuwayomiSource(DDLSource):
             raise SuwayomiError(f"{self.label} has no pages for this issue")
 
         async def fetch(url: str) -> bytes:
-            await self._image_limiter.acquire()
-            return await self.server.get_image(url)
+            # An issue that fails from its first page is almost always one whose
+            # images are gone. Waiting long for each would hold up the queue.
+            waits = PAGE_RETRY_SECONDS[:1] if url == urls[0] else PAGE_RETRY_SECONDS
+            for wait in (*waits, None):
+                await self._image_limiter.acquire()
+                try:
+                    return await self.server.get_image(url)
+                except SuwayomiPageError:
+                    # The issue's failure, which must not pause the source.
+                    if wait is None:
+                        raise SuwayomiPageError(
+                            f"{self.label} did not deliver page {urls.index(url) + 1} of {len(urls)}") from None
+                    await asyncio.sleep(wait)
 
         async def verify() -> None:
             # Pages are addressed by the entry's position in the list, so a
@@ -462,9 +602,9 @@ class SuwayomiSource(DDLSource):
             if not found or found[0].get("url") != chapter_url or found[0].get("sourceOrder") != position:
                 raise SuwayomiUnavailable("Suwayomi's issue list changed during the download")
 
-        name, _ = split_listing(str(manga.get("title") or ""))
+        name, year = split_listing(str(manga.get("title") or ""))
         return IssuePages(
-            title=release_title(name, str(chapter.get("name") or "")), series=name,
+            title=release_title(name, entry_label(name, year, str(chapter.get("name") or ""))), series=name,
             web_url=_web_url(chapter), urls=urls, fetch=fetch, verify=verify,
         )
 
@@ -479,6 +619,18 @@ class SuwayomiSource(DDLSource):
 def _web_url(item: dict) -> str:
     url = str(item.get("realUrl") or "")
     return url if url.startswith(("http://", "https://")) else ""
+
+
+def _bare(title: str) -> str:
+    """Sites differ on a leading "The", and their search takes it literally."""
+    return re.sub(r"^the\s+(?=\S)", "", title.strip(), flags=re.I)
+
+
+def _timestamp(milliseconds) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(int(milliseconds) / 1000, timezone.utc) if int(milliseconds) > 0 else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def _is_recent(fetched_at) -> bool:
@@ -496,8 +648,14 @@ def _site_limiter(source_id: str) -> RateLimiter:
 
 
 @lru_cache(maxsize=None)
+def _slow_limiter(source_id: str) -> RateLimiter:
+    # ComicHubFree refuses 20 requests a minute and accepts 15
+    return RateLimiter(rate=1, per_seconds=5)
+
+
+@lru_cache(maxsize=None)
 def _image_limiter(source_id: str) -> RateLimiter:
-    return RateLimiter(rate=5, per_seconds=1)
+    return RateLimiter(rate=2, per_seconds=1)
 
 
 # -------------------------------------------------------------- settings

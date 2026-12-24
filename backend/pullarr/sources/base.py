@@ -4,7 +4,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from ..util import release_title_keys
+from ..util import normalize_title, release_title_keys
 
 # True in scheduled passes, where a source that is costly to ask may answer from
 # a recent copy. Anything the user starts gets a live answer.
@@ -87,12 +87,21 @@ class DDLSource(ABC):
         """Titles this link's releases may carry besides the series' own."""
         return [link.external_id]
 
-    def match_series(
-        self, candidates: list[SourceSeries], wanted: set[str], series, *, unattended: bool = False,
-    ) -> SourceSeries | None:
-        """The candidate that is this series. ``unattended`` means nobody will
-        look at the choice before issues are downloaded from it."""
-        return next((c for c in candidates if wanted & release_title_keys(c.title, *c.alt_titles)), None)
+    async def find_series(self, titles: list[str], series, *, unattended: bool = False) -> SourceSeries | None:
+        """The entry for this series, searched by each of its titles.
+        ``unattended`` means nobody will look at the choice before issues are
+        downloaded from it."""
+        wanted = release_title_keys(*titles)
+        for title in titles[:4]:
+            if normalize_title(title):
+                for found in await self.search_series(title):
+                    if wanted & release_title_keys(found.title, *found.alt_titles):
+                        return found
+        return None
+
+    async def suggest_series(self, query: str, series) -> list[SourceSeries]:
+        """Entries to offer when the user looks for this series by hand."""
+        return await self.search_series(query)
 
     async def open_pages(self, release_external_id: str) -> IssuePages | None:
         """The release as page images, or None when it is a file to download."""

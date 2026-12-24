@@ -534,13 +534,23 @@ so keep them below GetComics in the source order.
    where you can reorder or disable them.
 4. Pick the listing for each series under **Edit sources** on the series page.
    **Search Releases** also works without a link when one listing is clearly the
-   same run.
+   same run. To see another run there, type its title and year: `Batman 2011`.
 
 Things to know:
 
 - Titles repeat across relaunches, so **Auto-link** (off by default) links a
-  series only to a listing with the same title and a start year within one year
-  of the series' own. Listings without a year have to be linked by hand.
+  series only to a listing with the same title and the same start year. If the
+  site gives no year, or one a year off, at least three issues must also have
+  been added around the dates they came out. Anything less certain is left for
+  you to link by hand.
+- Sites block visitors that ask for too much. Linking and scheduled checks
+  therefore ask each site for one page every few seconds, so a large library
+  takes a while to link the first time.
+- Some sites sit behind Cloudflare's browser check, always or after many
+  requests. Pullarr says so and pauses that site for ten minutes. If it doesn't
+  pass, the site needs FlareSolverr, which you set up in Suwayomi.
+- Some sites list issues whose pages are gone. That download fails, and the next
+  scheduled check tries your next source.
 - Only entries named as a plain issue are matched to issues automatically.
   Annuals, variant editions and collections are listed in Search Releases for
   you to choose.
