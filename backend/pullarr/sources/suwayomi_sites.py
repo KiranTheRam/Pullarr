@@ -29,7 +29,7 @@ from ..download.cbz import guess_extension
 from ..models import utcnow
 from . import suwayomi
 from .suwayomi import (
-    MAX_SOURCES, PREFIX, SuwayomiAuthError, SuwayomiBlocked, SuwayomiClient, SuwayomiDown,
+    MAX_SOURCES, PREFIX, FlareSolverrFailed, SuwayomiAuthError, SuwayomiBlocked, SuwayomiClient, SuwayomiDown,
     SuwayomiError, SuwayomiNotStarted, SuwayomiPageError, SuwayomiSource, _bare, split_listing,
 )
 
@@ -40,7 +40,7 @@ PAGE_SIZE = 10
 CATALOG_SECONDS = 3600
 CATALOG_WAIT_SECONDS = 8
 # A check gives up after this long, or after this many series and issues of each.
-CHECK_SECONDS = 90
+CHECK_SECONDS = 150  # FlareSolverr can take a minute of it
 CHECK_SERIES = 3
 CHECK_ISSUES = 3
 
@@ -445,6 +445,8 @@ async def check_site(source: SuwayomiSource) -> tuple[str, str]:
             await _read_a_page(source)
     except TimeoutError:
         return "broken", "took too long to answer"
+    except FlareSolverrFailed:
+        return "cloudflare", "FlareSolverr did not get past it"
     except SuwayomiBlocked:
         return "cloudflare", ""
     except (SuwayomiDown, SuwayomiAuthError) as exc:

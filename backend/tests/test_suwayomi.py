@@ -456,6 +456,15 @@ async def test_a_site_behind_cloudflare_is_named_and_left_alone_for_a_while(serv
     assert tasks.source_cooldown_remaining(NAME)
 
 
+async def test_a_failing_flaresolverr_is_not_blamed_on_the_site(serve, session):
+    server = serve(Server())
+    server.error = ("java.io.IOException: timeout\n\tat eu.kanade.tachiyomi.network.interceptor."
+                    "CFClearance.resolveWithFlareSolver(CloudflareInterceptor.kt:352)")
+    series = await load(session)
+    found = await releases(session, series_id=series.id, q="Batman", raises=True)
+    assert "Comics (EN) is blocked by Cloudflare, and FlareSolverr did not get past it" in found
+
+
 async def test_a_disabled_source_does_not_download(serve, session):
     serve(Server(issues=[entry(1, "#1")]))
     series = await load(session)

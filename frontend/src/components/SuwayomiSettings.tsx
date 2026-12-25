@@ -163,8 +163,12 @@ export function siteStatus(site: SuwayomiSite): { label: string; color: string; 
   switch (site.check.result) {
     case "works":
       return { label: "Works", color: "green", next: checked };
-    case "cloudflare":
-      return { label: "Blocked by Cloudflare", color: "orange", next: `Try again later. If it stays blocked, set up FlareSolverr in Suwayomi, then check again. ${checked}` };
+    case "cloudflare": {
+      const advice = site.check.detail
+        ? `${site.check.detail}. Check that FlareSolverr runs and that Suwayomi can reach it, then check again.`
+        : "Try again later. If it stays blocked, set up FlareSolverr in Suwayomi, then check again.";
+      return { label: "Blocked by Cloudflare", color: "orange", next: `${advice} ${checked}` };
+    }
     case "unreachable":
       return { label: "Suwayomi did not answer", color: "orange", next: `Check again once Suwayomi is running. ${checked}` };
     default: {

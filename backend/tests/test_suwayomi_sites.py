@@ -328,8 +328,18 @@ async def test_adding_a_site_installs_checks_and_switches_it_on(db, server):
     assert "42" not in values["source_priority"]  # new sites go last
 
 
+# As Suwayomi v2.4.2373 reports it. The first line alone reads like the site's own error.
+FLARESOLVERR_FAILED = """eu.kanade.tachiyomi.network.HttpException: HTTP error 500\r
+
+java.io.IOException: eu.kanade.tachiyomi.network.HttpException: HTTP error 500
+\tat eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor.intercept(CloudflareInterceptor.kt:67)
+Caused by: eu.kanade.tachiyomi.network.HttpException: HTTP error 500
+\tat eu.kanade.tachiyomi.network.interceptor.CFClearance.resolveWithFlareSolver(CloudflareInterceptor.kt:352)"""
+
+
 @pytest.mark.parametrize("failure, result, detail", [
     ({"search": "Cloudflare bypass currently disabled"}, "cloudflare", ""),
+    ({"popular": FLARESOLVERR_FAILED}, "cloudflare", "FlareSolverr did not get past it"),
     ({"popular": "HTTP error 404"}, "broken", "answered Suwayomi with HTTP 404"),
     ({"pages": "Index 0 out of bounds"}, "broken", "failed in its Suwayomi extension"),
 ])

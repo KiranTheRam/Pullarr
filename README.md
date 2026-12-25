@@ -544,7 +544,7 @@ looks for it there. Your sites are listed with the result:
 | Status | What to do |
 | ------ | ---------- |
 | Works | Nothing. The site is at the end of the **Sources** list, where you can move it up. |
-| Blocked by Cloudflare | Try again later. If it stays blocked, the site needs FlareSolverr in Suwayomi (see below). |
+| Blocked by Cloudflare | Try again later. If it stays blocked, the site needs FlareSolverr in Suwayomi (see below). With FlareSolverr set up, the status says if it failed: check its log, and that Suwayomi can reach it. |
 | Broken | Read the reason next to it: a site without comic issues is probably a manga site. Otherwise update its extension, check again later, or use another site. |
 | Suwayomi did not answer | Check that the container is running, then select **Check again**. |
 

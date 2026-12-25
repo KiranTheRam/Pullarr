@@ -47,7 +47,8 @@ SAFE_VERSION = (2, 4, 2373)
 # Every list refresh makes Suwayomi scrape the site. Scheduled passes reuse
 # its stored list for this long; anything the user starts asks the site.
 BACKGROUND_REFRESH_SECONDS = 6 * 3600
-GRAPHQL_TIMEOUT = 60.0
+# Suwayomi waits up to 65 seconds for FlareSolverr before it gives up itself.
+GRAPHQL_TIMEOUT = 90.0
 CONNECT_TIMEOUT = 5.0
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # Sites list search results alphabetically, and a common title such as Batman
@@ -141,6 +142,13 @@ class SuwayomiBlocked(SuwayomiUnavailable):
                      "set up in Suwayomi")
 
 
+class FlareSolverrFailed(SuwayomiBlocked):
+    """Suwayomi handed Cloudflare's check to FlareSolverr, without success."""
+
+    public_reason = ("is blocked by Cloudflare, and FlareSolverr did not get past it. "
+                     "Check that FlareSolverr runs and that Suwayomi can reach it")
+
+
 class SuwayomiPageError(SuwayomiError):
     """One page could not be loaded. Suwayomi doesn't say why."""
 
@@ -149,7 +157,10 @@ _HTTP_STATUS = re.compile(r"\bHTTP(?: error)?\s*:?\s*(\d{3})\b", re.I)
 _TIMEOUT = re.compile(r"time[d ]*\s*out|timeout|unable to resolve host|failed to connect|connection reset", re.I)
 
 
-def _extension_error(message: str) -> SuwayomiError:
+def _extension_error(message: str, trace: str = "") -> SuwayomiError:
+    if "resolveWithFlareSolver" in trace:
+        # the message is FlareSolverr's failure, though it reads like the site's
+        return FlareSolverrFailed("FlareSolverr did not get past Cloudflare")
     if "cloudflare" in message.lower():
         return SuwayomiBlocked("the site is blocked by Cloudflare")
     # Fixed texts only: the extension's own message can contain private URLs.
@@ -295,7 +306,7 @@ class SuwayomiClient:
         # a failed refresh returns the stored chapters next to its error;
         # those are not an answer from the site
         if message := self._error(body):
-            raise _extension_error(message)
+            raise _extension_error(message, str(body["errors"]))
         data = body.get("data")
         if not isinstance(data, dict):
             raise SuwayomiError("Suwayomi returned an unexpected response")

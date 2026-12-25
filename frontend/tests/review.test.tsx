@@ -264,6 +264,8 @@ test("a site says whether it works and what to do", () => {
   const check = (result: string, detail = "") => ({ check: { result, detail, at: "2026-01-02T03:04:05Z" } });
   expect(status({}).label).toBe("Works");
   expect(status(check("cloudflare")).next).toMatch(/set up FlareSolverr in Suwayomi/);
+  expect(status(check("cloudflare", "FlareSolverr did not get past it")).next)
+    .toMatch(/^FlareSolverr did not get past it\. Check that FlareSolverr runs/);
   expect(status(check("broken", "lists no series")).next).toMatch(/^The site lists no series\. Check again later/);
   expect(status({ ...check("broken", "x"), update: true }).next).toMatch(/Update its extension/);
   expect(status(check("unreachable")).next).toMatch(/once Suwayomi is running/);
