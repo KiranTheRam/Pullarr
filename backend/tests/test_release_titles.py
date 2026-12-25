@@ -1,6 +1,5 @@
 """The direct source and both search paths should agree about title spellings."""
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -13,6 +12,8 @@ from pullarr.models import Issue, RootFolder, Series, SeriesSourceLink
 from pullarr.sources.base import SourceRelease, SourceSeries
 from pullarr.sources.getcomics import GetComicsSource
 from pullarr.util import release_title_keys, release_title_matches, standalone_issue_for_release
+
+from .stubs import StubSource
 
 
 @pytest.mark.parametrize("wanted,post,expected", [
@@ -53,7 +54,7 @@ async def test_source_listing_matches_spelled_out_posts_only_for_the_requested_s
 async def test_source_link_interactive_search_and_monitor_agree(sessions, tmp_path, monkeypatch):
     posts = [SourceRelease("test", "annual", "North and South Annual #1", issue_number=1),
              SourceRelease("test", "issue", "North and South #1", issue_number=1)]
-    source = SimpleNamespace(
+    source = StubSource(
         name="test", list_releases=AsyncMock(return_value=posts), search_releases=AsyncMock(return_value=posts),
         search_series=AsyncMock(return_value=[SourceSeries("test", "North and South", "North and South")]),
     )
@@ -77,7 +78,7 @@ async def test_source_link_interactive_search_and_monitor_agree(sessions, tmp_pa
 async def test_linked_alias_does_not_carry_over_to_unrelated_source(sessions, tmp_path, monkeypatch):
     wrong = SourceRelease("second", "post", "Other Book #1", issue_number=1)
     sources = [
-        SimpleNamespace(name=name, list_releases=AsyncMock(return_value=posts),
+        StubSource(name=name, list_releases=AsyncMock(return_value=posts),
                         search_releases=AsyncMock(return_value=posts))
         for name, posts in [("first", []), ("second", [wrong])]
     ]

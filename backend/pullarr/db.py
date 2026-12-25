@@ -86,6 +86,7 @@ async def _migrate_sqlite(conn) -> None:
     await _ensure_columns(conn, "series", {
         "search_title": "VARCHAR NOT NULL DEFAULT ''",
         "search_templates": "TEXT NOT NULL DEFAULT ''",
+        "creators": "TEXT NOT NULL DEFAULT ''",
         "metron_id": "INTEGER",
         "metadata_refreshed_at": "DATETIME",
         "monitor_mode": "VARCHAR NOT NULL DEFAULT 'all'",

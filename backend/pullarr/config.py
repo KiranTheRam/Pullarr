@@ -41,6 +41,9 @@ class AppConfig(BaseSettings):
     allow_unauthenticated_browser: bool = False
     auth_username: str = ""
     auth_password: SecretStr = SecretStr("")
+    # Suwayomi's address while none is saved in the settings. Compose sets it
+    # to its optional container, which may not be running.
+    suwayomi_url: str = ""
     # Additional exact DNS names (JSON array); IP literals and localhost work
     # without configuration. Never infer trusted hosts from forwarded headers.
     allowed_hosts: list[str] = []
@@ -56,6 +59,10 @@ class AppConfig(BaseSettings):
         for host in self.allowed_hosts:
             if not host or any(c in host for c in "/:*?@#[]\\") or host != host.strip():
                 raise ValueError("PULLARR_ALLOWED_HOSTS must contain exact DNS names without ports or wildcards")
+        if self.suwayomi_url:
+            address = urlsplit(self.suwayomi_url)
+            if address.scheme not in {"http", "https"} or not address.hostname or address.username:
+                raise ValueError("PULLARR_SUWAYOMI_URL must be an http(s) address without credentials")
         origins = []
         for value in self.browser_origins:
             origin = parse_browser_origin(value)

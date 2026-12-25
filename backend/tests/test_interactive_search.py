@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
 import pytest
@@ -10,6 +9,8 @@ from pullarr.metadata.comicvine import ComicVineError
 from pullarr.models import Issue, Series
 from pullarr.sources.base import SourceRelease
 from pullarr.sources.getcomics import parse_search_page
+
+from .stubs import StubSource
 
 
 def volume(id, title, year, issues):
@@ -69,7 +70,7 @@ async def older_run(sessions, monkeypatch):
                                 for i in range(1, 34)])
         db.add(series)
         await db.commit()
-        source = SimpleNamespace(name="getcomics", list_releases=AsyncMock(return_value=[
+        source = StubSource(name="getcomics", list_releases=AsyncMock(return_value=[
             SourceRelease("getcomics", "trade", "New Avengers Vol. 2 (TPB) (2026)", year=2026),
         ]), search_releases=AsyncMock(return_value=[]))
         monkeypatch.setattr(search.registry, "enabled_ddl_sources", lambda _: [source])

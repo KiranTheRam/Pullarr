@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from . import __version__
-from .api import apikeys, calendar, discover, library, library_editor, library_import, queue, search, series, settings, system
+from .api import apikeys, calendar, discover, library, library_editor, library_import, prowlarr, queue, search, series, settings, suwayomi, system
 from .api.deps import get_api_key, require_api_access
 from .browser_setup import load_browser_login, prepare_browser_instance, prepare_environment_login
 from .config import config
@@ -60,6 +60,8 @@ api.include_router(discover.router)
 api.include_router(calendar.router)
 api.include_router(queue.router)
 api.include_router(settings.router)
+api.include_router(suwayomi.router)
+api.include_router(prowlarr.router)
 api.include_router(apikeys.router)
 api.include_router(system.router)
 app.mount("/api/v1", api)

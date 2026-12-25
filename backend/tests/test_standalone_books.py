@@ -2,7 +2,6 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import zipfile
 
@@ -20,6 +19,8 @@ from pullarr.jobs.service import create_job
 from pullarr.models import Base, Download, DownloadStatus, Issue, Job, JobKind, RootFolder, Series, SeriesSourceLink
 from pullarr.sources.base import SourceRelease
 from pullarr.util import release_covers_issue, sanitize_filename, standalone_issue_for_release, strip_issue_suffix
+
+from .stubs import StubSource
 
 BOOKS = [
     ('Teen Titans: Raven', 'Teen Titans – Raven (TPB) (2019)', 2019),
@@ -97,7 +98,7 @@ async def library(tmp_path, monkeypatch, request):
     values = {**settings_service.DEFAULTS}
     monkeypatch.setattr(tasks.registry, 'apply_settings', AsyncMock(return_value=values))
     release = SourceRelease('getcomics', 'https://getcomics.org/dc/standalone-book/', release_title, year=year)
-    source = SimpleNamespace(name='getcomics', list_releases=AsyncMock(return_value=[release]), search_releases=AsyncMock(return_value=[]))
+    source = StubSource(name='getcomics', list_releases=AsyncMock(return_value=[release]), search_releases=AsyncMock(return_value=[]))
     monkeypatch.setattr(tasks.registry, 'enabled_ddl_sources', lambda _: [source])
     monkeypatch.setitem(tasks.registry.DDL_SOURCES, 'getcomics', source)
     yield maker, source, release

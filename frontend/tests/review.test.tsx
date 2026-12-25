@@ -1,16 +1,25 @@
 import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { api, browserAuthMode, updateBrowserLogin } from "../src/api/client";
 import Activity from "../src/pages/Activity";
+import { pollInterval, siteStatus } from "../src/components/SuwayomiSettings";
+import { nameSources, setSuwayomiLabels, sourceLabel } from "../src/sources";
 import Settings from "../src/pages/Settings";
 import { Modal } from "../src/components/common";
 import { SourcesModal } from "../src/components/LibraryTools";
 
-vi.mock("../src/api/client", () => ({ browserAuthMode: vi.fn(() => "external"), updateBrowserLogin: vi.fn(), api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() } }));
+vi.mock("../src/api/client", () => ({ browserAuthMode: vi.fn(() => "external"), updateBrowserLogin: vi.fn(), api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), del: vi.fn() } }));
+
+/** What Settings asks for besides the settings, with nothing set up. */
+const unused = (path: string) => path === "/suwayomi"
+  ? { state: "missing", message: "", version: "", warning: "", saved_address: false, default_address: false, stores: [], sites: [] }
+  : path === "/prowlarr"
+  ? { connected: false, url: "", synced_at: null, error: "", unusable: [], limit: 20, indexers: [] }
+  : [];
 
 const clients: QueryClient[] = [];
 function mount(element: React.ReactNode, path = "/") {
@@ -99,7 +108,7 @@ test("settings draft survives navigation and can be discarded without storing se
   vi.stubGlobal("sessionStorage", { setItem: store });
   vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {
     metron_enabled: "false", source_priority: "getcomics", source_getcomics_enabled: "true", naming_template: "{series}",
-  } : []);
+  } : unused(path));
   function Navigation() {
     const [settings, setSettings] = useState(true);
     return <><button onClick={() => setSettings(!settings)}>Navigate</button>{settings ? <Settings /> : <p>Library</p>}</>;
@@ -139,7 +148,7 @@ test("modal traps keyboard focus and restores the opener", async () => {
 test("Torznab settings support multiple indexers and preserve masked API keys", async () => {
   const config = { id: "existing", name: "Prowlarr", url: "http://prowlarr:9696/all/api", api_key: "••••••••", categories: "7030", search_type: "search", enabled: true };
   const saved = { torznab_indexers: JSON.stringify([config]), torrent_query_templates: "{series} {issue}" };
-  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? saved : []);
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? saved : unused(path));
   vi.mocked(api.put).mockImplementation(async (_, body) => body);
   mount(<Settings />);
   const user = userEvent.setup();
@@ -148,7 +157,7 @@ test("Torznab settings support multiple indexers and preserve masked API keys", 
   const names = screen.getAllByLabelText("Name", { exact: true });
   await user.type(names[1], "French comics");
   await user.type(screen.getAllByLabelText("Torznab API URL")[1], "http://prowlarr:9696/2/api");
-  await user.type(screen.getAllByLabelText("API key", { exact: true })[1], "new-key");
+  await user.type(screen.getAllByLabelText("API key", { exact: true, selector: "fieldset input" })[1], "new-key");
   await user.click(screen.getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(api.put).toHaveBeenCalled());
   const body = vi.mocked(api.put).mock.calls[0][1] as Record<string, string>;
@@ -156,6 +165,143 @@ test("Torznab settings support multiple indexers and preserve masked API keys", 
   expect(indexers).toHaveLength(2);
   expect(indexers[0].api_key).toBe("••••••••");
   expect(indexers[1].name).toBe("French comics");
+});
+
+const suwayomiSite = {
+  id: "42", name: "Comics (EN)", enabled: true, auto_link: true, pkg: "ext.comics", adult: false,
+  check: { result: "works", detail: "", at: "2026-01-02T03:04:05Z" }, checking: false, missing: false,
+  update: false, obsolete: false, languages: 1,
+} as const;
+const suwayomiReady = {
+  state: "ready", message: "", version: "v2.4.2373", warning: "", saved_address: false, default_address: true,
+  stores: [{ name: "A store", url: "https://store.example.org/index.json" }], sites: [suwayomiSite],
+};
+const prowlarrReady = {
+  connected: true, url: "http://prowlarr:9696", synced_at: "2026-01-02T03:04:05Z", error: "", unusable: ["TV only"], limit: 20,
+  indexers: [
+    { id: "a", name: "Tracker", state: "on", categories: "7030", custom_categories: false },
+    { id: "b", name: "Paused", state: "disabled", categories: "7030", custom_categories: false },
+  ],
+};
+const extensionPage = {
+  items: [
+    { pkg: "ext.zip", name: "Zip Comic", lang: "en", adult: false, added: false },
+    { pkg: "ext.comics", name: "Comics", lang: "en", adult: false, added: true },
+  ],
+  total: 2, hidden_adult: 1, page: 1, pages: 1, languages: ["en", "fr"],
+};
+
+function serveSettings({ settings = {}, suwayomi = suwayomiReady, prowlarr = prowlarrReady }:
+  { settings?: Record<string, string>; suwayomi?: object; prowlarr?: object } = {}) {
+  vi.mocked(api.get).mockImplementation(async (path) => {
+    if (path === "/settings") return {
+      source_priority: "getcomics", source_getcomics_enabled: "true",
+      suwayomi_sources: JSON.stringify([{ id: "42", name: "Comics (EN)", enabled: true }]), ...settings,
+    };
+    if (path === "/suwayomi") return suwayomi;
+    if (path === "/prowlarr") return prowlarr;
+    if (path.startsWith("/suwayomi/extensions?")) return extensionPage;
+    return [];
+  });
+  vi.mocked(api.put).mockImplementation(async (_, body) => body);
+}
+
+test("sites and indexers are saved at once and leave unsaved edits alone", async () => {
+  serveSettings();
+  vi.mocked(api.patch).mockResolvedValue(suwayomiReady);
+  mount(<Settings />);
+  const user = userEvent.setup();
+  const priority = await screen.findByLabelText("Enable Comics (EN)");
+  const rows = [...document.querySelectorAll(".priority-row .priority-name")].map((row) => row.textContent);
+  expect(rows.slice(0, 2)).toEqual(["GetComics", "Comics (EN)"]);
+  await user.click(screen.getByLabelText("Enable GetComics")); // an edit that waits for Save Changes
+  await user.click(priority);
+  expect(api.patch).toHaveBeenCalledWith("/suwayomi/sites/42", { enabled: false });
+  await user.click(await screen.findByLabelText("Link series on Comics (EN) automatically"));
+  expect(api.patch).toHaveBeenCalledWith("/suwayomi/sites/42", { auto_link: false });
+  vi.mocked(api.patch).mockResolvedValue(prowlarrReady);
+  await user.click(screen.getByLabelText("Search Tracker"));
+  expect(api.patch).toHaveBeenCalledWith("/prowlarr/indexers/a", { enabled: false });
+  expect((screen.getByLabelText("Search Paused") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/no comics or books: TV only/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(api.put).toHaveBeenCalled());
+  // only the edit is sent, so nothing that changed elsewhere is undone
+  expect(vi.mocked(api.put).mock.calls[0]).toEqual(["/settings", { source_getcomics_enabled: "false" }]);
+});
+
+test("a site is added from a search that starts with comics", async () => {
+  serveSettings();
+  vi.mocked(api.post).mockResolvedValue({ choices: [
+    { id: "1", name: "Zip (EN)", lang: "en", added: true }, { id: "2", name: "Zip (FR)", lang: "fr", added: false },
+  ], overview: suwayomiReady });
+  mount(<Settings />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Add Zip Comic" }));
+  expect(vi.mocked(api.get).mock.calls.map(([path]) => path)).toContain(
+    "/suwayomi/extensions?query=comic&language=en&adult=false&page=1");
+  expect(api.post).toHaveBeenCalledWith("/suwayomi/sites", { pkg: "ext.zip", language: "en" });
+  expect(screen.queryByRole("button", { name: "Add Comics" })).toBeNull();
+  // the user picks if no language fits
+  await user.selectOptions(await screen.findByLabelText("Language", { selector: "#language-ext\\.zip" }), "2");
+  expect(screen.queryByRole("option", { name: "Zip (EN)" })).toBeNull();
+});
+
+test("Suwayomi leads with the next step", async () => {
+  serveSettings({ suwayomi: { ...suwayomiReady, state: "not_started", stores: [], sites: [] } });
+  const { unmount } = mount(<Settings />);
+  expect(await screen.findByText("docker compose --profile suwayomi up -d")).toBeTruthy();
+  expect(screen.queryByLabelText("Store address")).toBeNull();
+  unmount();
+  serveSettings({ suwayomi: { ...suwayomiReady, stores: [], sites: [] } });
+  mount(<Settings />);
+  expect(await screen.findByLabelText("Store address")).toBeTruthy();
+  expect(screen.getByText(/only add stores you trust/)).toBeTruthy();
+});
+
+test("a site says whether it works and what to do", () => {
+  const status = (changes: object) => siteStatus({ ...suwayomiSite, ...changes });
+  const check = (result: string, detail = "") => ({ check: { result, detail, at: "2026-01-02T03:04:05Z" } });
+  expect(status({}).label).toBe("Works");
+  expect(status(check("cloudflare")).next).toMatch(/set up FlareSolverr in Suwayomi/);
+  expect(status(check("cloudflare", "FlareSolverr did not get past it")).next)
+    .toMatch(/^FlareSolverr did not get past it\. Check that FlareSolverr runs/);
+  expect(status(check("broken", "lists no series")).next).toMatch(/^The site lists no series\. Check again later/);
+  expect(status({ ...check("broken", "x"), update: true }).next).toMatch(/Update its extension/);
+  expect(status(check("unreachable")).next).toMatch(/once Suwayomi is running/);
+  expect(status({ missing: true }).next).toMatch(/Install it again/);
+  expect(status({ check: null }).label).toBe("Not checked");
+  expect(pollInterval({ ...suwayomiReady, sites: [{ ...suwayomiSite, checking: true }] } as never)).toBe(2000);
+  expect(pollInterval(suwayomiReady as never)).toBe(false);
+});
+
+test("connecting Prowlarr takes an address and a key", async () => {
+  serveSettings({ prowlarr: { ...prowlarrReady, connected: false, url: "", synced_at: null, indexers: [] } });
+  vi.mocked(api.put).mockResolvedValue({ ...prowlarrReady, error: "Could not reach Prowlarr; check its URL" });
+  mount(<Settings />);
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText("Prowlarr address"), "http://prowlarr:9696");
+  await user.type(screen.getByLabelText("API key", { selector: "#prowlarr-key" }), "secret");
+  await user.click(within(screen.getByRole("region", { name: "Prowlarr (optional)" })).getByRole("button", { name: "Connect" }));
+  expect(api.put).toHaveBeenCalledWith("/prowlarr", { url: "http://prowlarr:9696", api_key: "secret" });
+  expect(await screen.findByText(/nothing was changed: Could not reach Prowlarr/)).toBeTruthy();
+  expect(screen.getByText(/turn on a torrent download client below/)).toBeTruthy();
+});
+
+test("messages name Suwayomi sources instead of showing their ids", () => {
+  setSuwayomiLabels({ "suwayomi:42": "Comics (EN)" });
+  expect(nameSources("Errors from suwayomi:42, suwayomi:9")).toBe("Errors from Comics (EN) · Suwayomi, Suwayomi source 9");
+  expect(nameSources("GET http://suwayomi:4567/api")).toBe("GET http://suwayomi:4567/api");
+  setSuwayomiLabels({});
+});
+
+test("Suwayomi sources are shown by name, and by id once removed", () => {
+  setSuwayomiLabels({ "suwayomi:42": "Comics (EN)" });
+  expect(sourceLabel("suwayomi:42")).toBe("Comics (EN) · Suwayomi");
+  expect(sourceLabel("suwayomi:7")).toBe("Suwayomi source 7");
+  expect(sourceLabel("getcomics")).toBe("GetComics");
+  expect(sourceLabel("Nyaa.si")).toBe("Nyaa.si");
+  setSuwayomiLabels({});
 });
 
 test("release search accepts a manual query and grabs torrent files with the issue context", async () => {
@@ -214,7 +360,7 @@ test("a rejected DDL grab shows its error and keeps the search dialog open", asy
 
 test("browser password changes validate confirmation, clear fields, and report failures", async () => {
   vi.mocked(browserAuthMode).mockReturnValue("managed");
-  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {} : []);
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {} : unused(path));
   vi.mocked(updateBrowserLogin).mockRejectedValueOnce(new Error("The current password is incorrect."));
   mount(<Settings />);
   const user = userEvent.setup();
@@ -239,7 +385,7 @@ test("browser password changes validate confirmation, clear fields, and report f
 
 test("unsaved settings disable browser password changes and sign-out", async () => {
   vi.mocked(browserAuthMode).mockReturnValue("managed");
-  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {metron_enabled: "false"} : []);
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {metron_enabled: "false"} : unused(path));
   mount(<Settings />);
   const user = userEvent.setup();
   await user.click(await screen.findByRole("switch", {name: "Enable Metron"}));
@@ -251,7 +397,7 @@ test("unsaved settings disable browser password changes and sign-out", async () 
 
 test("an environment-managed login can sign out from Settings", async () => {
   vi.mocked(browserAuthMode).mockReturnValue("environment");
-  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {} : []);
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {} : unused(path));
   mount(<Settings />);
   await screen.findByText(/This login is managed by your deployment/);
   expect(screen.queryByRole("button", { name: "Change Password" })).toBeNull();
@@ -294,7 +440,7 @@ test("Transmission can be tested and selected for new torrent grabs", async () =
     transmission_url: "http://transmission:9091/transmission/rpc", transmission_username: "reader",
     transmission_password: "••••••••",
   };
-  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? saved : []);
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? saved : unused(path));
   vi.mocked(api.post).mockResolvedValue({ version: "4.1.3" });
   vi.mocked(api.put).mockImplementation(async (_, body) => body);
   mount(<Settings />);
@@ -308,12 +454,12 @@ test("Transmission can be tested and selected for new torrent grabs", async () =
   await user.selectOptions(screen.getByLabelText("Client for new torrent grabs"), "transmission");
   await user.click(screen.getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/settings", {
-    ...saved, transmission_enabled: "true", torrent_download_client: "transmission",
+    transmission_enabled: "true", torrent_download_client: "transmission",
   }));
 });
 
 test("quarantine defaults to two days and allows disabling expiry", async () => {
-  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {} : []);
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? {} : unused(path));
   vi.mocked(api.put).mockImplementation(async (_, body) => body);
   mount(<Settings />);
   const user = userEvent.setup();
@@ -446,7 +592,7 @@ test("out-of-run trades are opt-in and excluded from the default bulk selection"
 
 test("qBittorrent tests the edited category and clears stale import warnings", async () => {
   const saved = { qbittorrent_url: "http://qbt", qbittorrent_category: "books", qbittorrent_username: "admin", qbittorrent_password: "••••••••" };
-  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? saved : []);
+  vi.mocked(api.get).mockImplementation(async (path) => path === "/settings" ? saved : unused(path));
   vi.mocked(api.post).mockResolvedValueOnce({ version: "v5.3", warning: "Cannot read the category folder" })
     .mockResolvedValueOnce({ version: "v5.3", import_path: "/media/comics" });
   mount(<Settings />);

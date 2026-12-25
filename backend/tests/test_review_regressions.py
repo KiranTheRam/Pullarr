@@ -6,7 +6,6 @@ import zipfile
 import zlib
 from pathlib import Path
 from threading import Event
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -23,6 +22,8 @@ from pullarr.library.importer import import_payload
 from pullarr.library.naming import DEFAULT_TEMPLATE
 from pullarr.models import Base, Download, DownloadKind, DownloadStatus, HistoryEvent, Issue, RootFolder, Series, SeriesSourceLink
 from pullarr.sources.base import SourceRelease
+
+from .stubs import StubSource
 
 
 @pytest.fixture
@@ -131,7 +132,7 @@ async def test_blocked_release_does_not_hide_alternative(session, monkeypatch, t
     blocked.issue_id = series.issues[0].id if issue_linked else None
     blocked.blocked = True
     await session.commit()
-    source = SimpleNamespace(name="getcomics", list_releases=AsyncMock(return_value=[
+    source = StubSource(name="getcomics", list_releases=AsyncMock(return_value=[
         SourceRelease("getcomics", "bad-url", "Test #1", issue_number=1),
         SourceRelease("getcomics", "good-url", "Test #1", issue_number=1),
     ]))
@@ -143,7 +144,7 @@ async def test_blocked_release_does_not_hide_alternative(session, monkeypatch, t
 
 async def test_search_failure_is_distinct_from_no_matches(session, monkeypatch):
     series = await series_fixture(session)
-    source = SimpleNamespace(name="getcomics", list_releases=AsyncMock(side_effect=RuntimeError("secret-url")))
+    source = StubSource(name="getcomics", list_releases=AsyncMock(side_effect=RuntimeError("secret-url")))
     monkeypatch.setattr(search.registry, "apply_settings", AsyncMock(return_value={"qbittorrent_enabled": "false"}))
     monkeypatch.setattr(search.registry, "enabled_ddl_sources", lambda values: [source])
     with pytest.raises(HTTPException) as exc:
@@ -158,8 +159,8 @@ async def test_search_failure_is_distinct_from_no_matches(session, monkeypatch):
 async def test_partial_source_failure_keeps_results_and_warns(session, monkeypatch):
     series = await series_fixture(session)
     sources = [
-        SimpleNamespace(name="bad", list_releases=AsyncMock(side_effect=TimeoutError())),
-        SimpleNamespace(name="good", list_releases=AsyncMock(return_value=[SourceRelease("good", "url", "Test #1", issue_number=1)])),
+        StubSource(name="bad", list_releases=AsyncMock(side_effect=TimeoutError())),
+        StubSource(name="good", list_releases=AsyncMock(return_value=[SourceRelease("good", "url", "Test #1", issue_number=1)])),
     ]
     monkeypatch.setattr(search.registry, "apply_settings", AsyncMock(return_value={"qbittorrent_enabled": "false"}))
     monkeypatch.setattr(search.registry, "enabled_ddl_sources", lambda values: sources)
@@ -307,7 +308,7 @@ async def test_rar_bundle_download_marks_each_issue_downloaded(session, tmp_path
     async with httpx.AsyncClient(transport=httpx.MockTransport(
         lambda request: httpx.Response(200, content=pack),
     )) as client:
-        source = SimpleNamespace(client=client, resolve_downloads=AsyncMock(
+        source = StubSource(client=client, resolve_downloads=AsyncMock(
             return_value=[["https://example.test/year-one.rar"]],
         ))
         monkeypatch.setitem(tasks.registry.DDL_SOURCES, "fixture", source)

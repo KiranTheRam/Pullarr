@@ -18,6 +18,8 @@ from pullarr.models import (
 from pullarr.schemas import MonitorRunDetailOut
 from pullarr.sources.base import SourceRelease, SourceSeries, TorrentRelease
 
+from .stubs import StubSource
+
 HASH = "a" * 40
 
 
@@ -29,7 +31,7 @@ def no_active_runs(monkeypatch):
 
 @pytest.fixture
 def source(monkeypatch):
-    source = SimpleNamespace(
+    source = StubSource(
         name="test", search_series=AsyncMock(return_value=[SourceSeries("test", "Saga", "Saga", "")]),
         list_releases=AsyncMock(return_value=[
             SourceRelease("test", "pack", "Saga #2-3", issue_number=2, issue_end=3),

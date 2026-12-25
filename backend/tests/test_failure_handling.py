@@ -16,6 +16,8 @@ from pullarr.models import (Base, Download, DownloadKind, DownloadStatus, Histor
 from pullarr.sources.base import SourceRelease, SourceSeries
 from pullarr.util import is_transient_error
 
+from .stubs import StubSource
+
 
 def http_error(status):
     request = httpx.Request("GET", "https://source.test/release")
@@ -32,6 +34,7 @@ def wrapped(cause):
 @pytest.fixture(autouse=True)
 def clean_outages(monkeypatch):
     monkeypatch.setattr(tasks, "_source_cooldown_until", {})
+    monkeypatch.setattr(tasks, "_source_cooldown_cause", {})
     monkeypatch.setattr(tasks, "_link_retry_at", {})
 
 
@@ -45,7 +48,7 @@ async def db_session():
     await engine.dispose()
 
 
-class Source:
+class Source(StubSource):
     name = "fake"
 
     def __init__(self, *, error=None, fail="list"):
@@ -424,3 +427,28 @@ async def test_queue_continues_past_cooling_source_without_network_or_attempt_pe
     assert first.status == other.status == DownloadStatus.FAILED
     assert deferred.status == DownloadStatus.QUEUED and deferred.attempt_count == 0
     assert deferred.next_retry_at > datetime.now(timezone.utc) + timedelta(minutes=9)
+
+
+@pytest.mark.parametrize("asked_by_user", [True, False])
+async def test_only_a_refresh_the_user_starts_asks_a_paused_source_again(db_session, monkeypatch, asked_by_user):
+    series = Series(title="Series")
+    db_session.add(series)
+    await db_session.commit()
+    source = Source()
+    source.auto_link = source.complete_listing = True
+    monkeypatch.setattr(tasks.registry, "enabled_ddl_sources", lambda _: [source])
+
+    async def link():
+        await tasks.link_sources(db_session, await tasks._load_series(db_session, series.id), {}, save=False)
+
+    async def refresh(*args, **kwargs):
+        await link()
+
+    monkeypatch.setattr(tasks, "_refresh_series_full_impl", refresh)
+    tasks._source_failed("fake", http_error(503))
+    tasks._link_retry_at.update({(series.id, "fake"): 9e9, (series.id + 1, "fake"): 9e9})
+    await link()
+    assert source.calls["link"] == 0
+    await tasks.refresh_series_full(series.id, retry_sources=asked_by_user)
+    assert bool(source.calls["link"]) is asked_by_user
+    assert (series.id + 1, "fake") in tasks._link_retry_at  # other series wait their turn

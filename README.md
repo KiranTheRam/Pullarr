@@ -33,6 +33,9 @@ stack. It is mangarr's western-comics sibling and shares its architecture.
   with per-file matching. An optional **HTTP proxy setting** routes all
   GetComics traffic (searches *and* file downloads) through e.g. a VPN-side
   Privoxy.
+- **Suwayomi sites (optional)** — add fallback sites for single issues through
+  [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server), which the Compose file
+  can run for you. See [Suwayomi sites](#suwayomi-sites).
 - **Torrent download clients (optional)** — send magnets or torrent files to
   qBittorrent or Transmission and import completed downloads.
 - **Existing libraries** — point a series at a folder you already have: scan
@@ -392,6 +395,7 @@ Environment variables (all optional):
 | `PULLARR_AUTH_USERNAME` | *(empty)* | Optional environment-managed browser login username |
 | `PULLARR_AUTH_PASSWORD` | *(empty)* | Browser login password; set together with the username |
 | `PULLARR_ALLOW_UNAUTHENTICATED_BROWSER` | `false` | Explicitly disable first-run login for an externally authenticated deployment |
+| `PULLARR_SUWAYOMI_URL` | *(empty)* | Suwayomi's address while none is saved in Settings; the Compose file sets it to its optional container |
 | `PULLARR_ALLOWED_HOSTS` | `[]` | Additional exact DNS names as a JSON array (no scheme, port or wildcard) |
 | `PULLARR_BROWSER_ORIGINS` | `[]` | Public HTTP(S) origins for browser requests through proxies that rewrite Host |
 
@@ -514,13 +518,119 @@ requests/resource/hour.
 - Mirror fallback (Pixeldrain API) when the main server is down.
 - Notifications (Discord/webhooks) on grab/import.
 
-### Torznab / Prowlarr
+### Suwayomi sites
 
-In Settings, add one or more **Torznab indexers** with a name, API URL, and API key.
-For Prowlarr, use the Torznab URL copied from the indexer, or an aggregate endpoint
-such as `http://prowlarr:9696/all/api`. The default category is comics (`7030`);
-you can enter other category IDs separated by commas. Use `search`, or `book` if
-supported by your indexer. API keys are masked after saving.
+[Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) runs
+Tachiyomi/Mihon extensions, a few of which read western comics. Pullarr can use
+them for single issues GetComics doesn't have. They serve web-sized page images,
+so keep them below GetComics in the source order.
+
+1. Start the Suwayomi container that comes with the Compose file:
+
+   ```bash
+   docker compose --profile suwayomi up -d
+   ```
+
+2. In **Settings → Suwayomi sites**, paste the address of an extension store.
+   Pullarr does not come with one. Extensions are programs that run in Suwayomi,
+   so only add stores you trust.
+3. Search for a site and select **Add**. Most extensions are for manga, so the
+   search starts with "comic".
+
+Pullarr installs the extension, opens one page of an issue to check that the site
+can be read, and switches it on if so. From then on, refreshing a series also
+looks for it there. Your sites are listed with the result:
+
+| Status | What to do |
+| ------ | ---------- |
+| Works | Nothing. The site is at the end of the **Sources** list, where you can move it up. |
+| Blocked by Cloudflare | Try again later. If it stays blocked, the site needs FlareSolverr in Suwayomi (see below). With FlareSolverr set up, the status says if it failed: check its log, and that Suwayomi can reach it. |
+| Broken | Read the reason next to it: a site without comic issues is probably a manga site. Otherwise update its extension, check again later, or use another site. |
+| Suwayomi did not answer | Check that the container is running, then select **Check again**. |
+
+A site that fails its first check stays off until a later check succeeds, or
+until you switch it on yourself. Sites are checked when you add them and when you
+ask, not on a schedule.
+
+**Auto-link** is on for new sites. Titles repeat across relaunches, so it links a
+series only to a listing with the same title and the same start year. If the site
+gives no year, or one a year off, it needs more than the title: either at least
+three issues were added around the dates they came out, or the listing credits one
+of the series' main creators and has at least 80% of its released issues, none
+numbered past its last one. Series added before this version learn their creators
+at their next refresh. Anything less certain is left for you to link under
+**Edit sources** on the series page. You can switch it off per site.
+**Search Releases** also works without a link when one listing is clearly the
+same run. To see another run there, type its title and year: `Batman 2011`.
+
+Things to know:
+
+- **Speed.** Sites block visitors that ask for too much. Linking and scheduled
+  checks therefore ask each site for one page every few seconds, so a large library
+  takes a while to link the first time.
+- **Pauses.** A site that fails is left alone for ten minutes. Refreshing or
+  searching a single series asks it again right away.
+- **Cloudflare.** Some sites sit behind Cloudflare's browser check, always or after
+  many requests. Suwayomi can hand that check to
+  [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr), a separate
+  container you run yourself. Set `FLARESOLVERR_ENABLED` and `FLARESOLVERR_URL` on
+  the Suwayomi container (the Compose file has them as comments), restart it, then
+  select **Check again** in Pullarr.
+- **Missing pages.** Some sites list issues whose pages are gone, mostly of older
+  series. That download fails, and the next scheduled check tries your next source.
+  A site can therefore pass its check and still lack much of its back catalogue, so
+  add more than one.
+- **Issue numbers.** Only entries named as a plain issue are matched to issues
+  automatically. Annuals, variant editions and collections are listed in Search
+  Releases for you to choose.
+- **Your own Suwayomi.** Enter its address and login under **Advanced**. It needs
+  v2.4.2373 or newer; v2.4.2366 is the oldest version that works, but it has known
+  security problems. No login, basic authentication and Suwayomi's UI login are
+  supported; its "simple login" is not. A saved address always wins over
+  `PULLARR_SUWAYOMI_URL`, and changing it requires entering the password again.
+- **Suwayomi's own web page.** The Compose file publishes no port, as Suwayomi has
+  no login by default. Its comments show how to open it with one.
+- **Extensions.** One that covers several languages adds only yours; **Languages**
+  adds more. Removing a site uninstalls its extension only if Pullarr installed it
+  and no other site uses it. Extension updates are shown next to your sites.
+- **Downloads.** Pullarr reads pages straight through Suwayomi and writes the CBZ
+  itself. Nothing is added to Suwayomi's own download queue or library.
+- **Scheduled checks** reuse Suwayomi's issue list for six hours; anything you start
+  asks the site.
+- **Links** store the site's own addresses. If Suwayomi's database is rebuilt, a link
+  never moves to a different series, but you may have to link the series again.
+- **Proxy.** The GetComics proxy does not apply. Suwayomi contacts the sites, so give
+  it its own proxy or VPN route if you need one.
+- **API.** Sites are managed under `/api/v1/suwayomi`. `PUT /api/v1/settings` ignores
+  keys that start with `suwayomi_` or `prowlarr_`, and only changes the keys you send.
+
+### Prowlarr and other Torznab indexers
+
+1. In **Settings → Prowlarr**, enter its address and API key and select **Connect**.
+2. Enable qBittorrent or Transmission, which download the torrents.
+
+Pullarr uses every torrent indexer that offers comics or books, and follows what
+you add, rename, disable or remove in Prowlarr: once a day, and when you select
+**Sync now**. If Prowlarr cannot be reached, nothing changes. Switch off the
+indexers you do not want; they stay off.
+
+- **Categories.** Pullarr searches comics (`7030`), or books (`7000`) when an indexer
+  has no comics category. Change it per indexer under **Advanced**. Prowlarr returns
+  nothing, without an error, for a category an indexer lacks.
+- **Limit.** Pullarr searches at most 20 indexers, including those added by hand.
+- **Prowlarr indexers you added by hand** move to the Prowlarr list when you connect
+  and keep your choices. Remove a hand-added entry that covers all of Prowlarr at
+  once, or every search runs twice.
+- **Jackett and other indexers.** Under **Other Torznab indexers**, add a name,
+  Torznab API URL without query parameters, API key and comma-separated category
+  IDs. Use the search type `search`, or `book` if the indexer supports it. A Prowlarr
+  sync never changes these.
+- **Keys** are masked after saving. Changing the address they belong to requires
+  entering them again.
+
+Automatic grabs need the release title to contain the rendered query, and most
+comic torrents pad the issue number (`Batman 002`). Add a second line under
+**Default query templates** to match those: `{series} {issue:03d}`.
 
 Enable and configure qBittorrent or Transmission to search and grab torrents.
 Search Releases combines GetComics and torrent results, with source labels, size,

@@ -50,6 +50,12 @@ createServer(async (request, response) => {
     if (endpoint === "/calendar") data = [{ series_id: 1, series_title: title, issue_id: 1, issue_number: "36", issue_title: issue.title, released_at: new Date().toISOString(), downloaded: false }];
     if (endpoint === "/settings") data = { source_priority: "getcomics", metron_enabled: "false", torznab_indexers: JSON.stringify([{ id: "test", name: "Prowlarr", url: path, api_key: "", categories: "7030", enabled: true, search_type: "search" }]) };
     if (endpoint === "/sources") data = ["getcomics"];
+    const store = "https://store.example.org/" + "long-path/".repeat(12) + "index.json";
+    const site = { id: "42", name: "Comics from a site with a long name (EN)", enabled: true, auto_link: true, pkg: "ext.a", adult: false, check: { result: "works", detail: "", at: download.created_at }, checking: false, missing: false, update: true, obsolete: false, languages: 3 };
+    if (endpoint === "/suwayomi") data = { state: "ready", message: "", version: "v2.4.2373", warning: "", saved_address: false, default_address: true, stores: [{ name: "A store", url: store }],
+      sites: [site, { ...site, id: "43", name: "Blocked", enabled: false, check: { ...site.check, result: "cloudflare" } }] };
+    if (endpoint === "/suwayomi/extensions") data = { items: [{ pkg: "ext.b", name: "Another comic site", lang: "en", adult: false, added: false }], total: 11, hidden_adult: 1, page: 1, pages: 2, languages: ["en", "fr"] };
+    if (endpoint === "/prowlarr") data = { connected: true, url: "http://prowlarr:9696", synced_at: download.created_at, error: "", unusable: ["TV only"], limit: 20, indexers: [{ id: "a", name: "A tracker with a rather long name", state: "on", categories: "7030", custom_categories: false }] };
     if (endpoint === "/search/metadata") {
       const book = { ...series, title: "X", provider: "comicvine", genres: [], status: "unknown" };
       data = url.searchParams.get("q") === "X" ? [

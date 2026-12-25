@@ -8,12 +8,14 @@ from collections.abc import Awaitable, Callable
 from inspect import isawaitable
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+from xml.etree.ElementTree import Element, SubElement, tostring
 
 import httpx
 from starlette.concurrency import run_in_threadpool
 
 from .archive import ImportValidationError, validate_archive
-from ..sources.base import DDLSource
+from .cbz import guess_extension, write_cbz
+from ..sources.base import DDLSource, IssuePages
 from ..util import sanitize_filename
 
 log = logging.getLogger(__name__)
@@ -62,6 +64,9 @@ async def download_release(
     falls back to the next (e.g. Pixeldrain). Returns the import payload dir.
     progress_cb(done_bytes, total_bytes) is called as data arrives; total is
     0 when the server sends no Content-Length."""
+    pages = await source.open_pages(release_external_id)
+    if pages is not None:
+        return await _pack_pages(pages, staging_dir, progress_cb, cancel_cb)
     options = await source.resolve_downloads(release_external_id)
     payload_dir = _unique_dir(staging_dir, release_external_id)
     payload_dir.mkdir(parents=True, exist_ok=True)
@@ -95,6 +100,37 @@ async def download_release(
 
     shutil.rmtree(payload_dir, ignore_errors=True)
     raise last_error or RuntimeError("no files downloaded")
+
+
+async def _pack_pages(
+    pages: IssuePages, staging_dir: Path,
+    progress_cb: ProgressCallback | None, cancel_cb: CancelCallback | None,
+) -> Path:
+    images: list[bytes] = []
+    for url in pages.urls:
+        await _raise_if_cancelled(cancel_cb)
+        image = await pages.fetch(url)
+        if not guess_extension(image, ""):
+            raise RuntimeError(f"page {len(images) + 1} of {len(pages.urls)} is not an image")
+        images.append(image)
+        if progress_cb:
+            await _maybe_await(progress_cb(len(images), len(pages.urls)))
+    await pages.verify()
+    await _raise_if_cancelled(cancel_cb)
+    info = Element("ComicInfo")
+    SubElement(info, "Series").text = pages.series
+    if pages.web_url:
+        SubElement(info, "Web").text = pages.web_url
+    payload_dir = _unique_dir(staging_dir, pages.title)
+    payload_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        path = payload_dir / f"{sanitize_filename(pages.title)}.cbz"
+        await run_in_threadpool(write_cbz, path, images, tostring(info, encoding="unicode"))
+        await run_in_threadpool(validate_archive, path)
+    except BaseException:
+        shutil.rmtree(payload_dir, ignore_errors=True)
+        raise
+    return payload_dir
 
 
 def _clear_dir(d: Path) -> None:

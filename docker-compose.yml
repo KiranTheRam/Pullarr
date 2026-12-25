@@ -7,12 +7,44 @@ services:
     volumes:
       - ./data/pullarr-config:/config
       - ./data/comics:/comics
-    # Optional container identity (set PUID and PGID together; see README).
-    # environment:
-    #   - PUID=1000
-    #   - PGID=1000
-    #   - UMASK=002
-    #   - PULLARR_AUTH_USERNAME=admin
-    #   - PULLARR_AUTH_PASSWORD=change-me
-    #   - 'PULLARR_ALLOWED_HOSTS=["pullarr", "comics.example.com"]'
+    environment:
+      # Where to find the optional Suwayomi below; no harm if it is not started.
+      - PULLARR_SUWAYOMI_URL=http://suwayomi:4567
+      # Optional container identity (set PUID and PGID together; see README).
+      # - PUID=1000
+      # - PGID=1000
+      # - UMASK=002
+      # - PULLARR_AUTH_USERNAME=admin
+      # - PULLARR_AUTH_PASSWORD=change-me
+      # - 'PULLARR_ALLOWED_HOSTS=["pullarr", "comics.example.com"]'
     restart: unless-stopped
+
+  # Optional: fallback sites for single issues, through the extensions that run
+  # in Suwayomi. Start it with
+  #   docker compose --profile suwayomi up -d
+  # and continue in Pullarr under Settings > Suwayomi sites. With
+  # COMPOSE_PROFILES=suwayomi in a .env file, a plain "docker compose up -d"
+  # and "docker compose pull" include it as well.
+  suwayomi:
+    profiles: [suwayomi]
+    image: ghcr.io/suwayomi/suwayomi-server:v2.4.2373
+    container_name: pullarr-suwayomi
+    volumes:
+      - suwayomi:/home/suwayomi/.local/share/Tachidesk
+    restart: unless-stopped
+    # Suwayomi has no login by default, so no port is published and only
+    # Pullarr can reach it. To open its own web page, set a login as well, or
+    # anyone on your network can install extensions. Then enter the address
+    # http://suwayomi:4567 with that login in Pullarr, under Advanced.
+    # environment:
+    #   AUTH_MODE: basic_auth
+    #   AUTH_USERNAME: ${SUWAYOMI_USERNAME:?}
+    #   AUTH_PASSWORD: ${SUWAYOMI_PASSWORD:?}
+    #   # Only if you run FlareSolverr yourself (see README):
+    #   FLARESOLVERR_ENABLED: "true"
+    #   FLARESOLVERR_URL: http://flaresolverr:8191
+    # ports:
+    #   - "4567:4567"
+
+volumes:
+  suwayomi:

@@ -1,6 +1,8 @@
 """Runtime-editable settings stored in the Settings table."""
 
+import asyncio
 from pathlib import PurePosixPath
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +22,11 @@ DEFAULTS: dict[str, str] = {
     "metron_password": "",
     "metron_issue_enrichment_limit": "5",
     "torznab_indexers": "[]",
+    # Prowlarr: its indexers are copied from it (see sources/prowlarr.py)
+    "prowlarr_url": "",
+    "prowlarr_api_key": "",
+    "prowlarr_indexers": "[]",
+    "prowlarr_sync": "{}",
     "torrent_query_templates": "{series} {issue}",
     # GetComics
     "getcomics_base_url": "https://getcomics.org",
@@ -46,6 +53,14 @@ DEFAULTS: dict[str, str] = {
     "transmission_enabled": "false",
     # Sources on/off
     "source_getcomics_enabled": "true",
+    # Suwayomi-Server: the sites added from it, as JSON (see
+    # sources/suwayomi_sites.py). Each acts as its own source named
+    # suwayomi:<id>.
+    "suwayomi_url": "",
+    "suwayomi_auth": "none",
+    "suwayomi_username": "",
+    "suwayomi_password": "",
+    "suwayomi_sources": "[]",
     # Jobs
     "monitor_enabled": "true",
     "monitor_interval_minutes": "60",
@@ -70,9 +85,14 @@ DEFAULTS: dict[str, str] = {
     "kavita_library_map": "",
 }
 
+# Saved at once by their own endpoints (api/suwayomi.py and api/prowlarr.py),
+# so PUT /settings leaves them alone. A settings form opened earlier would
+# undo what was connected, added or removed since.
+MANAGED_KEYS = frozenset(key for key in DEFAULTS if key.startswith(("suwayomi_", "prowlarr_")))
+
 SECRET_KEYS = {
     "comicvine_api_key", "metron_password", "qbittorrent_password", "webhook_secret",
-    "kavita_api_key", "transmission_password",
+    "kavita_api_key", "transmission_password", "suwayomi_password", "prowlarr_api_key",
 }
 
 
@@ -166,8 +186,20 @@ def validate_updates(values: dict[str, str]) -> dict[str, str]:
     return cleaned
 
 
+_locks: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def editing() -> asyncio.Lock:
+    """Hold this while changing a setting based on its saved value, such as
+    one entry of a JSON list, so that two changes at once are both kept."""
+    return _locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
 async def get_all(session: AsyncSession) -> dict[str, str]:
-    rows = (await session.execute(select(Setting))).scalars().all()
+    # rows this session read before may have been changed by another one
+    rows = (await session.scalars(
+        select(Setting).execution_options(populate_existing=True)
+    )).all()
     values = dict(DEFAULTS)
     values.update({r.key: r.value for r in rows if r.key in DEFAULTS})
     return values
@@ -192,6 +224,10 @@ async def set_many(session: AsyncSession, values: dict[str, str]) -> None:
         from .kavita import validate_settings as validate_kavita
 
         validate_kavita({**await get_all(session), **cleaned})
+    if any(key.startswith("suwayomi_") for key in cleaned):
+        from .sources.suwayomi import validate_settings as validate_suwayomi
+
+        validate_suwayomi({**await get_all(session), **cleaned})
     for key, value in cleaned.items():
         row = await session.get(Setting, key)
         if row is None:

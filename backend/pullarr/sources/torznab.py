@@ -11,6 +11,8 @@ from ..util import raise_for_status_redacted
 from .base import TorrentIndexer, TorrentRelease
 
 MASK = "••••••••"
+MAX_INDEXERS = 20
+CATEGORIES = r"\d+(,\d+)*"
 
 
 def validate_indexers(value: str) -> str:
@@ -18,8 +20,8 @@ def validate_indexers(value: str) -> str:
         entries = json.loads(value)
     except (ValueError, TypeError) as exc:
         raise ValueError("Torznab indexers must be a JSON list") from exc
-    if not isinstance(entries, list) or len(entries) > 20:
-        raise ValueError("Configure at most 20 Torznab indexers")
+    if not isinstance(entries, list) or len(entries) > MAX_INDEXERS:
+        raise ValueError(f"Configure at most {MAX_INDEXERS} Torznab indexers")
     ids, names = set(), set()
     for item in entries:
         if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ("id", "name", "url", "api_key")):
@@ -31,7 +33,7 @@ def validate_indexers(value: str) -> str:
         url = urlsplit(item["url"])
         if url.scheme not in {"http", "https"} or not url.hostname or url.username or url.query or url.fragment:
             raise ValueError("Use a Torznab HTTP(S) API URL without credentials or query parameters")
-        if not isinstance(item.get("categories", "7030"), str) or not re.fullmatch(r"\d+(,\d+)*", item.get("categories", "7030")):
+        if not isinstance(item.get("categories", "7030"), str) or not re.fullmatch(CATEGORIES, item.get("categories", "7030")):
             raise ValueError("Torznab categories must be comma-separated numbers")
         if item.get("search_type", "search") not in {"search", "book"}:
             raise ValueError("Torznab search type must be search or book")

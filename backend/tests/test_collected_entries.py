@@ -23,6 +23,8 @@ from pullarr.util import (
     release_title_matches,
 )
 
+from .stubs import StubSource
+
 PACK = "Avengers – Time Runs Out Vol. 1 – 4 (TPB) (2015)"
 STORY_ARC = "Avengers – Time Runs Out (Story Arc) (2014-2015)"
 WORDS = ["One", "Two", "Three", "Four"]
@@ -170,7 +172,7 @@ async def db_session():
     await engine.dispose()
 
 
-class ListingSource:
+class ListingSource(StubSource):
     name = "fake"
 
     def __init__(self, titles):

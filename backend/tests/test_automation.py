@@ -25,6 +25,8 @@ from pullarr.sources.base import SourceRelease, SourceSeries
 from pullarr.sources.getcomics import parse_search_page
 from pullarr.util import release_covers_issue
 
+from .stubs import StubSource
+
 
 async def test_schedule_respects_restart_pause_and_unrelated_settings(sessions, monkeypatch):
     monkeypatch.setattr(scheduler, "scheduler", AsyncIOScheduler())
@@ -36,6 +38,7 @@ async def test_schedule_respects_restart_pause_and_unrelated_settings(sessions, 
             jobs = {j["id"]: j for j in await system.schedule()}
             assert {k: v["interval_seconds"] for k, v in jobs.items()} == {
                 "monitor": 3600, "direct_queue": 10, "torrent_sync": 20, "quarantine_cleanup": 3600,
+                "prowlarr_sync": 86400,
             }
             assert {k for k, v in jobs.items() if not v["next_run_at"]} == {"monitor", "torrent_sync"}
             await settings.update_settings({
@@ -131,7 +134,7 @@ async def test_library_scan_finishes_after_a_series_load_error(sessions, monkeyp
 
 
 async def test_monitor_rotates_backlog_after_reopening_database(sessions, tmp_path, monkeypatch):
-    source = SimpleNamespace(name="test", list_releases=AsyncMock(return_value=[]),
+    source = StubSource(name="test", list_releases=AsyncMock(return_value=[]),
                              search_releases=AsyncMock(return_value=[]))
     monkeypatch.setattr(tasks.registry, "enabled_ddl_sources", lambda _: [source])
     async with sessions() as session:
@@ -168,7 +171,7 @@ async def test_existing_downloads_gain_an_empty_undelivered_list(sessions):
 
 async def test_unmatched_payload_is_not_downloaded_again(sessions, tmp_path, monkeypatch):
     release = SourceRelease("test", "pack", "Saga #1", issue_number=1)
-    source = SimpleNamespace(name="test", list_releases=AsyncMock(return_value=[release]),
+    source = StubSource(name="test", list_releases=AsyncMock(return_value=[release]),
                              search_releases=AsyncMock(return_value=[release]))
     monkeypatch.setattr(tasks.registry, "enabled_ddl_sources", lambda _: [source])
     async with sessions() as session:
@@ -186,7 +189,7 @@ async def test_unmatched_payload_is_not_downloaded_again(sessions, tmp_path, mon
 
 
 async def test_shared_prefix_does_not_link_a_spinoff(sessions, monkeypatch):
-    source = SimpleNamespace(name="test", search_series=AsyncMock(return_value=[
+    source = StubSource(name="test", search_series=AsyncMock(return_value=[
         SourceSeries("test", "Secret Wars Journal", "Secret Wars Journal"),
     ]))
     monkeypatch.setattr(tasks.registry, "enabled_ddl_sources", lambda _: [source])
@@ -342,7 +345,7 @@ async def saga_pack(sessions, tmp_path, monkeypatch):
     """A post advertising #1-3 whose archive only holds #1 and #2."""
     (tmp_path / "lib").mkdir()
     release = SourceRelease("test", "pack", "Saga #1-3", issue_number=1, issue_end=3)
-    source = SimpleNamespace(name="test", list_releases=AsyncMock(return_value=[release]),
+    source = StubSource(name="test", list_releases=AsyncMock(return_value=[release]),
                              search_releases=AsyncMock(return_value=[]))
     values = {**settings_service.DEFAULTS, "source_test_enabled": "true"}
     monkeypatch.setattr(tasks.registry, "apply_settings", AsyncMock(return_value=values))
@@ -421,3 +424,36 @@ async def test_torrent_that_lacked_the_issue_is_not_submitted_again(sessions, tm
         found.append(TorrentRelease("test", "Saga 1", "new", seeders=1))
         assert await tasks.grab_missing_issues(session, series, values) == 1
         assert enqueue.await_args.args[2] == "new"
+
+
+async def test_torrent_that_lacked_the_issue_is_known_by_its_hash_too(sessions, tmp_path, monkeypatch):
+    """Prowlarr's download links differ in every answer."""
+    from pullarr.sources.base import TorrentRelease
+
+    async with sessions() as session:
+        series = Series(title="Saga", root_folder=RootFolder(path=str(tmp_path)),
+                        issues=[Issue(number=1), Issue(number=2)])
+        session.add(series)
+        await session.commit()
+        series = await tasks._load_series(session, series.id)
+        first, second = (i.id for i in series.issues)
+        session.add(Download(series_id=series.id, issue_id=first, kind=DownloadKind.TORRENT, torrent_hash="A" * 40,
+                             status=DownloadStatus.DONE, source_name="test", payload="link-1", undelivered=[first]))
+        await session.commit()
+
+        async def search(query):
+            return [TorrentRelease("test", query, "link-2", seeders=10)]
+
+        monkeypatch.setattr(tasks.registry, "enabled_torrent_indexers",
+                            lambda _: [SimpleNamespace(name="test", search=search)])
+        offered = {}
+
+        async def enqueue(*args, issue, blocked_hashes, **kwargs):
+            offered[issue.id] = blocked_hashes
+            if "a" * 40 in blocked_hashes:
+                raise tasks.SuppressedTorrentRelease
+
+        monkeypatch.setattr(tasks, "enqueue_torrent", enqueue)
+        assert await tasks.grab_missing_issues(session, series, {"qbittorrent_enabled": "true"}) == 1
+        # it may still deliver the other issue
+        assert offered == {first: {"a" * 40}, second: set()}

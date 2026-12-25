@@ -96,6 +96,7 @@ class Series(Base):
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)  # start year
     cover_url: Mapped[str] = mapped_column(String, default="")
     genres: Mapped[str] = mapped_column(String, default="")  # comma-separated
+    creators: Mapped[str] = mapped_column(Text, default="")  # one per line
     total_issues: Mapped[int | None] = mapped_column(Integer, nullable=True)
     monitored: Mapped[bool] = mapped_column(Boolean, default=True)
     monitor_mode: Mapped[str] = mapped_column(String, default="all")

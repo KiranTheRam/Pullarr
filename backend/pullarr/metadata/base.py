@@ -16,6 +16,7 @@ class SeriesMetadata:
     cover_url: str = ""
     genres: list[str] = field(default_factory=list)
     total_issues: int | None = None
+    creators: list[str] = field(default_factory=list)  # who made much of the run
     deck: str = ""  # short provider summary; ComicVine often names the edition's country here
 
 

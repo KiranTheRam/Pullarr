@@ -96,6 +96,18 @@ async def test_search_parses_volumes():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_a_volume_names_those_who_made_much_of_it():
+    route = respx.get(f"{API_URL}/volume/4050-796/").respond(json={"status_code": 1, "results": {
+        "id": 796, "name": "Batman", "start_year": "2011", "count_of_issues": 57,
+        "people": [{"name": "Scott Snyder", "count": "53"}, {"name": "James Tynion IV", "count": "26"},
+                   {"name": "Tom King", "count": "1"}, {"name": None, "count": "57"}, {"name": "No count"}],
+    }})
+    assert (await _provider().get_series("796")).creators == ["Scott Snyder", "James Tynion IV"]
+    assert "people" in route.calls.last.request.url.params["field_list"]
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_list_issues_paginates_and_sorts():
     route = respx.get(f"{API_URL}/issues/")
     route.side_effect = [

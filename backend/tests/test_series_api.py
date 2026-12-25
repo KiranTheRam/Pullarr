@@ -21,13 +21,14 @@ async def test_explicit_search_missing_ignores_monitoring(monkeypatch):
         return SimpleNamespace(id=42)
 
     async def fake_refresh_series_full(
-        series_id, grab_missing=False, only_monitored=True, job_id=None
+        series_id, grab_missing=False, only_monitored=True, job_id=None, retry_sources=False
     ):
         scheduled.update(
             series_id=series_id,
             grab_missing=grab_missing,
             only_monitored=only_monitored,
             job_id=job_id,
+            retry_sources=retry_sources,
         )
 
     monkeypatch.setattr(series_api, "create_job", fake_create_job)
@@ -42,4 +43,5 @@ async def test_explicit_search_missing_ignores_monitoring(monkeypatch):
         "grab_missing": True,
         "only_monitored": False,
         "job_id": 42,
+        "retry_sources": True,
     }
