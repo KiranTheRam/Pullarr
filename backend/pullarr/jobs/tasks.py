@@ -93,6 +93,7 @@ NOT_SOURCE_FAILURES = {
     "cancelled", "interrupted",
 }
 _source_cooldown_until: dict[str, float] = {}
+_source_cooldown_cause: dict[str, type[Exception]] = {}
 _link_retry_at: dict[tuple[int, str], float] = {}
 
 
@@ -105,12 +106,30 @@ def source_cooldown_remaining(name: str) -> float:
     return remaining
 
 
+def end_cooldowns(prefix: str = "", cause: type[Exception] = Exception) -> None:
+    """Let the next call ask sources again that are pausing (those whose name
+    starts with `prefix`, paused by `cause`). One that is still down pauses
+    again."""
+    for name in list(_source_cooldown_until):
+        if name.startswith(prefix) and issubclass(_source_cooldown_cause.get(name, Exception), cause):
+            del _source_cooldown_until[name]
+
+
+def forget_failed_links(*, series_id: int | None = None, source_name: str | None = None) -> None:
+    """Look for these series on these sources again at the next chance, instead
+    of a day after they were last not found."""
+    for key in list(_link_retry_at):
+        if series_id in (None, key[0]) and source_name in (None, key[1]):
+            del _link_retry_at[key]
+
+
 def _source_failed(name: str, exc: Exception) -> None:
     if not is_transient_error(exc):
         log.warning("source %s failed (%s); check its settings and response", name, type(exc).__name__)
         return
     if not source_cooldown_remaining(name):
         _source_cooldown_until[name] = time.monotonic() + SOURCE_COOLDOWN_SECONDS
+        _source_cooldown_cause[name] = type(exc)
         # Exception text can include authenticated indexer URLs.
         log.warning("source %s failed (%s); skipping it for 10 minutes", name, type(exc).__name__)
 
@@ -167,6 +186,7 @@ async def refresh_series_metadata(session: AsyncSession, series: Series) -> None
     series.year = meta.year
     series.cover_url = meta.cover_url
     series.genres = ",".join(meta.genres)
+    series.creators = "\n".join(meta.creators) or series.creators
     series.total_issues = meta.total_issues
     series.sort_title = meta.title.lower()
     await session.commit()
@@ -399,8 +419,14 @@ async def scan_series_folder(session: AsyncSession, series: Series, *, save: boo
 
 async def refresh_series_full(
     series_id: int, grab_missing: bool = False, only_monitored: bool = False,
-    job_id: int | None = None, force_scan: bool = False,
+    job_id: int | None = None, force_scan: bool = False, retry_sources: bool = False,
 ) -> None:
+    """`retry_sources` is for a refresh the user starts for one series: they
+    expect every source to be asked, even one that failed moments ago. Bulk
+    refreshes leave it off, as they would wait for a dead source every time."""
+    if retry_sources:
+        end_cooldowns()
+        forget_failed_links(series_id=series_id)
     try:
         async with series_lock(series_id):
             await _refresh_series_full_impl(
@@ -1456,11 +1482,16 @@ async def grab_missing_issues(
     # A finished release can lack issues its title promised. Fetching it again
     # cannot fill those gaps, though it can restore an issue it did provide.
     exhausted: dict[tuple[str, str], set[int]] = {}
+    # Prowlarr's download links differ in every answer, so torrents are also
+    # told apart by their hash.
+    exhausted_hashes: dict[str, set[int]] = {}
     for dl in (await session.scalars(select(Download).where(
         Download.series_id == series.id, Download.status == DownloadStatus.DONE,
     ))).all():
         if dl.undelivered and dl.payload:
             exhausted.setdefault((dl.source_name, dl.payload), set()).update(dl.undelivered)
+            if info_hash := normalize_btih(dl.torrent_hash):
+                exhausted_hashes.setdefault(info_hash, set()).update(dl.undelivered)
 
     links = {sl.source_name: sl for sl in series.source_links}
     if straggler_cap and len(wanted) > straggler_cap:
@@ -1556,6 +1587,8 @@ async def grab_missing_issues(
             indexer_missing = len(remaining)
             for issue in list(remaining.values())[:straggler_cap]:
                 queries = search_queries(series, issue, values)
+                blocked_hashes = failed_torrent_hashes | {
+                    info_hash for info_hash, missing in exhausted_hashes.items() if issue.id in missing}
                 try:
                     try:
                         torrents = await search_variants(
@@ -1574,12 +1607,12 @@ async def grab_missing_issues(
                     for release in sorted(torrents, key=lambda r: r.seeders, reverse=True):
                         try:
                             if dry_run:
-                                await _check_torrent(release.magnet, values, failed_torrent_hashes)
+                                await _check_torrent(release.magnet, values, blocked_hashes)
                             else:
                                 await enqueue_torrent(
                                     session, series, release.magnet, release.title, values,
                                     source_name=release.source_name, issue=issue,
-                                    blocked_hashes=failed_torrent_hashes,
+                                    blocked_hashes=blocked_hashes,
                                 )
                         except (SuppressedTorrentRelease, TorrentAlreadyExists):
                             continue

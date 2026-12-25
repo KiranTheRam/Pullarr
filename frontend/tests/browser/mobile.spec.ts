@@ -21,9 +21,10 @@ async function fitsScreen(page: Page) {
 }
 
 test("all main screens fit and navigation remains reachable", async ({ page }) => {
-  for (const [route, ready] of [["/", ".poster-card"], ["/series/1", ".issue-table"], ["/wanted", ".data-table"], ["/calendar", ".calendar-issue"], ["/library/import", ".import-folder"], ["/activity", ".data-table"], ["/settings", ".settings-section"], ["/add", "form input"]]) {
+  for (const [route, ready] of [["/", ".poster-card"], ["/series/1", ".issue-table"], ["/wanted", ".data-table"], ["/calendar", ".calendar-issue"], ["/library/import", ".import-folder"], ["/activity", ".data-table"], ["/settings", ".site-row"], ["/add", "form input"]]) {
     await page.goto(route);
     await expect(page.locator(ready).first()).toBeVisible();
+    for (const summary of await page.locator("details.advanced > summary").all()) await press(summary);
     await fitsScreen(page);
     const nav = await page.getByRole("link", { name: "Settings", exact: true }).boundingBox();
     expect(nav).toBeTruthy();

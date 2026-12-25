@@ -38,6 +38,7 @@ async def test_schedule_respects_restart_pause_and_unrelated_settings(sessions, 
             jobs = {j["id"]: j for j in await system.schedule()}
             assert {k: v["interval_seconds"] for k, v in jobs.items()} == {
                 "monitor": 3600, "direct_queue": 10, "torrent_sync": 20, "quarantine_cleanup": 3600,
+                "prowlarr_sync": 86400,
             }
             assert {k for k, v in jobs.items() if not v["next_run_at"]} == {"monitor", "torrent_sync"}
             await settings.update_settings({
@@ -423,3 +424,36 @@ async def test_torrent_that_lacked_the_issue_is_not_submitted_again(sessions, tm
         found.append(TorrentRelease("test", "Saga 1", "new", seeders=1))
         assert await tasks.grab_missing_issues(session, series, values) == 1
         assert enqueue.await_args.args[2] == "new"
+
+
+async def test_torrent_that_lacked_the_issue_is_known_by_its_hash_too(sessions, tmp_path, monkeypatch):
+    """Prowlarr's download links differ in every answer."""
+    from pullarr.sources.base import TorrentRelease
+
+    async with sessions() as session:
+        series = Series(title="Saga", root_folder=RootFolder(path=str(tmp_path)),
+                        issues=[Issue(number=1), Issue(number=2)])
+        session.add(series)
+        await session.commit()
+        series = await tasks._load_series(session, series.id)
+        first, second = (i.id for i in series.issues)
+        session.add(Download(series_id=series.id, issue_id=first, kind=DownloadKind.TORRENT, torrent_hash="A" * 40,
+                             status=DownloadStatus.DONE, source_name="test", payload="link-1", undelivered=[first]))
+        await session.commit()
+
+        async def search(query):
+            return [TorrentRelease("test", query, "link-2", seeders=10)]
+
+        monkeypatch.setattr(tasks.registry, "enabled_torrent_indexers",
+                            lambda _: [SimpleNamespace(name="test", search=search)])
+        offered = {}
+
+        async def enqueue(*args, issue, blocked_hashes, **kwargs):
+            offered[issue.id] = blocked_hashes
+            if "a" * 40 in blocked_hashes:
+                raise tasks.SuppressedTorrentRelease
+
+        monkeypatch.setattr(tasks, "enqueue_torrent", enqueue)
+        assert await tasks.grab_missing_issues(session, series, {"qbittorrent_enabled": "true"}) == 1
+        # it may still deliver the other issue
+        assert offered == {first: {"a" * 40}, second: set()}

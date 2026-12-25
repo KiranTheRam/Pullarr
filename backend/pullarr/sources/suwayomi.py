@@ -21,6 +21,7 @@ import asyncio
 import json
 import re
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -31,7 +32,8 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .. import USER_AGENT
-from ..util import RateLimiter, as_utc, normalize_title, parse_issue_number, release_title_keys
+from ..config import config
+from ..util import RateLimiter, as_utc, is_released, normalize_title, parse_issue_number, release_title_keys
 from .base import DDLSource, IssuePages, SourceRelease, SourceSeries, background_check
 
 PREFIX = "suwayomi:"
@@ -46,6 +48,7 @@ SAFE_VERSION = (2, 4, 2373)
 # its stored list for this long; anything the user starts asks the site.
 BACKGROUND_REFRESH_SECONDS = 6 * 3600
 GRAPHQL_TIMEOUT = 60.0
+CONNECT_TIMEOUT = 5.0
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # Sites list search results alphabetically, and a common title such as Batman
 # fills several pages. Runs are looked up by title and year first, which
@@ -65,8 +68,18 @@ SEARCH = """mutation ($source: LongString!, $query: String, $page: Int!) {
     mangas { title url realUrl }
   }
 }"""
+POPULAR = """mutation ($source: LongString!) {
+  fetchSourceManga(input: { source: $source, type: POPULAR, page: 1 }) {
+    mangas { title url realUrl }
+  }
+}"""
 FIND_MANGA = """query ($source: LongString!, $url: String!) {
   mangas(condition: { sourceId: $source, url: $url }) { nodes { id title chaptersLastFetchedAt } }
+}"""
+FETCH_CREDITS = """mutation ($manga: Int!) {
+  fetchMangaAndChapters(input: { id: $manga, fetchManga: true, fetchChapters: false }) {
+    manga { author artist }
+  }
 }"""
 _CHAPTER_FIELDS = "id url realUrl name sourceOrder uploadDate"
 FETCH_CHAPTERS = f"""mutation ($manga: Int!) {{
@@ -109,6 +122,17 @@ class SuwayomiUnavailable(SuwayomiError, ConnectionError):
     """Worth trying again soon (see util.is_transient_error)."""
 
 
+class SuwayomiDown(SuwayomiUnavailable):
+    """The server itself does not answer, so no source behind it can."""
+
+    public_reason = "is unavailable: Suwayomi could not be reached"
+
+
+class SuwayomiNotStarted(SuwayomiDown):
+    """Nothing answers at the default address: the optional container was not
+    started, which the user may have chosen."""
+
+
 class SuwayomiBlocked(SuwayomiUnavailable):
     """Cloudflare's browser check. Some sites always show it, others only
     after many requests, so the source pauses like one that is down."""
@@ -128,6 +152,13 @@ _TIMEOUT = re.compile(r"time[d ]*\s*out|timeout|unable to resolve host|failed to
 def _extension_error(message: str) -> SuwayomiError:
     if "cloudflare" in message.lower():
         return SuwayomiBlocked("the site is blocked by Cloudflare")
+    # Fixed texts only: the extension's own message can contain private URLs.
+    if "android.content.res.Resources.getConfiguration()" in message:
+        return SuwayomiError("Android resources unavailable",
+                             "needs a part of Android that Suwayomi lacks. Check for server and extension updates")
+    if "couldn't read the site's key" in message.lower():
+        return SuwayomiError("the extension could not read the site's key",
+                             "could not read the site's key in Suwayomi. Retry later or update its extension")
     status = _HTTP_STATUS.search(message)
     if status:
         code = int(status[1])
@@ -160,6 +191,8 @@ class Connection:
     auth: str = "none"
     username: str = ""
     password: str = field(default="", repr=False)
+    # The address from the environment instead of one the user saved.
+    default: bool = False
 
 
 def parse_version(text: str) -> tuple[int, int, int] | None:
@@ -211,18 +244,18 @@ class SuwayomiClient:
     async def _post(self, query: str, variables: dict, headers: dict[str, str]) -> dict:
         try:
             async with httpx.AsyncClient(
-                timeout=GRAPHQL_TIMEOUT, trust_env=False, follow_redirects=False,
+                timeout=httpx.Timeout(GRAPHQL_TIMEOUT, connect=CONNECT_TIMEOUT), trust_env=False, follow_redirects=False,
                 headers={"User-Agent": USER_AGENT}, auth=self._basic(),
             ) as client:
                 response = await client.post(
                     f"{self.base}/api/graphql", json={"query": query, "variables": variables},
                     headers=headers,
                 )
-        except httpx.TimeoutException:
+        except (httpx.ReadTimeout, httpx.WriteTimeout):
             raise SuwayomiUnavailable("Suwayomi timed out", "timed out in Suwayomi") from None
         except httpx.HTTPError:
-            raise SuwayomiUnavailable("Cannot reach Suwayomi",
-                                      "is unavailable: Suwayomi could not be reached") from None
+            kind = SuwayomiNotStarted if self.connection.default else SuwayomiDown
+            raise kind("Cannot reach Suwayomi") from None
         if _login_rejected(response):
             return {"unauthorized": True}
         if response.status_code >= 500:
@@ -287,6 +320,9 @@ class SuwayomiClient:
             raise SuwayomiAuthError("Suwayomi rejected the login")
         if not response.is_success:
             raise SuwayomiPageError(f"Suwayomi could not load a page (HTTP {response.status_code})")
+        if not response.content:
+            # XOXO answers this way for images that are gone
+            raise SuwayomiPageError("Suwayomi sent an empty page")
         return response.content
 
     async def server_version(self) -> str:
@@ -321,6 +357,8 @@ _WHOLE_BOOK = {"full", "one shot", "oneshot", "one-shot"}
 DATE_TOLERANCE = timedelta(days=75)
 MIN_SAME_DATES = 3
 MAX_SAME_DAY = 3
+# Sites lack an issue here and there.
+MIN_ISSUES_LISTED = 0.8
 
 
 def split_listing(title: str) -> tuple[str, int | None]:
@@ -372,6 +410,31 @@ def _released_together(entries: list[tuple[float, datetime]], series) -> bool:
     return len(agree) >= MIN_SAME_DATES and len(agree) > 2 * differ
 
 
+def _numbers_fit(entries: list[tuple[float, datetime | None]], series) -> bool:
+    """Whether a listing, given as (issue number, date added), can be this
+    series: it has most of its released issues, none beyond its last, and none
+    from before it came out."""
+    released = {i.number: i.released_at and as_utc(i.released_at) for i in series.issues if is_released(i.released_at)}
+    listed = {number for number, _ in entries}
+    if not released or not listed or max(listed) > max(i.number for i in series.issues):
+        return False
+    early = any(added and released.get(number) and added < released[number] - DATE_TOLERANCE
+                for number, added in entries)
+    return not early and len(listed & released.keys()) >= MIN_ISSUES_LISTED * len(released)
+
+
+def _name_words(name: str) -> set[str]:
+    """The words of a name, without accents and initials."""
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    return {word for word in re.findall(r"[a-z]+", plain.replace("'", "")) if len(word) > 1}
+
+
+def shares_creator(ours: str, credited: str) -> bool:
+    """Whether a site credits one of our creators, given one per line."""
+    listed = _name_words(credited)
+    return any(len(words) > 1 and words <= listed for words in map(_name_words, ours.splitlines()))
+
+
 def _encode_id(manga_url: str, chapter_url: str) -> str:
     return json.dumps([manga_url, chapter_url], ensure_ascii=False)
 
@@ -395,7 +458,6 @@ class SuwayomiSource(DDLSource):
         self.name = PREFIX + source_id
         self.source_id = source_id
         self._label = label
-        # Off until the user trusts the site's matches; manual links always work.
         self.auto_link = auto_link
         self.server = client
         self._limiter = _site_limiter(source_id)
@@ -424,14 +486,22 @@ class SuwayomiSource(DDLSource):
             result = (await self.server.query(
                 SEARCH, source=self.source_id, query=query, page=page)).get("fetchSourceManga") or {}
             before = len(found)
-            for m in result.get("mangas") or []:
-                title = str(m.get("title") or "").strip()
-                if m.get("url") and title:
-                    found.setdefault(str(m["url"]), SourceSeries(
-                        self.name, str(m["url"]), title, url=_web_url(m), alt_titles=[]))
+            for listing in self._listings(result.get("mangas") or []):
+                found.setdefault(listing.external_id, listing)
             yield found
             if not result.get("hasNextPage") or len(found) == before:
                 break
+
+    async def popular_series(self) -> list[SourceSeries]:
+        await self._pace()
+        data = await self.server.query(POPULAR, source=self.source_id)
+        return self._listings((data.get("fetchSourceManga") or {}).get("mangas") or [])
+
+    def _listings(self, mangas: list[dict]) -> list[SourceSeries]:
+        return [
+            SourceSeries(self.name, str(m["url"]), _title(m), url=_web_url(m))
+            for m in mangas if m.get("url") and _title(m)
+        ]
 
     async def search_series(self, query: str) -> list[SourceSeries]:
         found: dict[str, SourceSeries] = {}
@@ -467,13 +537,15 @@ class SuwayomiSource(DDLSource):
                         return match
                 # Relaunches can be a year apart, so with no exact year on any
                 # page the neighbouring one needs more evidence.
-                if match and (not unattended or await self._came_out_with(match, series)):
+                if match and (not unattended or await self._evidence(match, series)):
                     return match
             same = [s for s in found.values() if release_title_keys(split_listing(s.title)[0]) & wanted]
             undated = [s for s in same if split_listing(s.title)[1] is None]
-            for s in undated[:3]:
-                if await self._came_out_with(s, series):
-                    return s
+            evidence = [(await self._evidence(s, series), s) for s in undated[:3]]
+            for kind in ("dates", "creators"):
+                if proven := [s for found_kind, s in evidence if found_kind == kind]:
+                    # two runs by one creator can both seem to fit
+                    return proven[0] if kind == "dates" or len(proven) == 1 else None
         finally:
             background_check.reset(token)
         # One that shares its title with others could be any run, and alone it
@@ -514,20 +586,33 @@ class SuwayomiSource(DDLSource):
             await self._pace()
             data = await self.server.query(FETCH_CHAPTERS, manga=manga["id"])
             items = (data.get("fetchMangaAndChapters") or {}).get("chapters") or []
-        name, year = split_listing(str(manga.get("title") or ""))
-        items = [{**i, "name": entry_label(name, year, str(i.get("name") or ""))} for i in items if i.get("url")]
+        name, year = split_listing(_title(manga))
+        items = [{**i, "name": entry_label(name, year, _text(i.get("name")))} for i in items if i.get("url")]
         return name, year, sorted(items, key=lambda i: int(i.get("sourceOrder") or 0))
 
-    async def _came_out_with(self, listing: SourceSeries, series) -> bool:
+    async def _evidence(self, listing: SourceSeries, series) -> str:
+        """What shows that a listing without the run's exact year is that run:
+        "dates", as its issues were added when this series' issues came out,
+        "creators", as it has this series' issues by one of its creators, or
+        "". Sites often add a finished run in one go, so its dates say nothing."""
         name, _, items = await self._entries(listing.external_id)
-        dated = []
+        entries = []
         for item in items:
             title = release_title(name, item["name"])
             number = parse_issue_number(title[len(name):]) if title.startswith(f"{name} #") else None
             added = _timestamp(item.get("uploadDate"))
-            if number is not None and added is not None:
-                dated.append((number, added))
-        return _released_together(dated, series)
+            if number is not None:
+                entries.append((number, added))
+        if _released_together([(number, added) for number, added in entries if added], series):
+            return "dates"
+        if series.creators and _numbers_fit(entries, series):
+            manga = await self._manga(listing.external_id)
+            await self._pace()
+            data = await self.server.query(FETCH_CREDITS, manga=manga["id"])
+            credits = (data.get("fetchMangaAndChapters") or {}).get("manga") or {}
+            if shares_creator(series.creators, f"{credits.get('author') or ''} {credits.get('artist') or ''}"):
+                return "creators"
+        return ""
 
     async def list_releases(self, external_id: str) -> list[SourceRelease]:
         name, year, items = await self._entries(external_id)
@@ -602,9 +687,9 @@ class SuwayomiSource(DDLSource):
             if not found or found[0].get("url") != chapter_url or found[0].get("sourceOrder") != position:
                 raise SuwayomiUnavailable("Suwayomi's issue list changed during the download")
 
-        name, year = split_listing(str(manga.get("title") or ""))
+        name, year = split_listing(_title(manga))
         return IssuePages(
-            title=release_title(name, entry_label(name, year, str(chapter.get("name") or ""))), series=name,
+            title=release_title(name, entry_label(name, year, _text(chapter.get("name")))), series=name,
             web_url=_web_url(chapter), urls=urls, fetch=fetch, verify=verify,
         )
 
@@ -614,6 +699,20 @@ class SuwayomiSource(DDLSource):
         if not isinstance(page, str) or not page.startswith("/api/") or "\\" in page:
             raise ValueError("Suwayomi returned an unexpected page address")
         return page.lstrip("/")
+
+
+# Some sites pad names with characters that take no space, or send only those.
+_INVISIBLE_ENDS = re.compile(r"^[\s\u200b-\u200f\u2060\ufeff]+|[\s\u200b-\u200f\u2060\ufeff]+$")
+
+
+def _text(value) -> str:
+    return _INVISIBLE_ENDS.sub("", str(value or ""))
+
+
+def _title(manga: dict) -> str:
+    """A listing's title. XOXO's becomes "Superman (2023) Comic" once Suwayomi
+    has loaded the listing's own page."""
+    return re.sub(r"(?<=\S)\s+Comic$", "", _text(manga.get("title")))
 
 
 def _web_url(item: dict) -> str:
@@ -682,12 +781,11 @@ def validate_sources(value: str) -> list[dict]:
 
 
 def validate_settings(values: dict[str, str]) -> None:
-    entries = validate_sources(values.get("suwayomi_sources", "[]"))
-    url = values.get("suwayomi_url", "")
-    if url:
+    # Sources without an address are fine: they are simply not used until
+    # Suwayomi is connected again.
+    validate_sources(values.get("suwayomi_sources", "[]"))
+    if url := values.get("suwayomi_url", ""):
         validate_url(url)
-    elif any(item.get("enabled") for item in entries):
-        raise ValueError("Enter the Suwayomi URL before enabling its sources")
     if values.get("suwayomi_auth", "none") not in AUTH_MODES:
         raise ValueError("Suwayomi login must be one of " + ", ".join(AUTH_MODES))
 
@@ -702,11 +800,32 @@ def _client(connection: Connection) -> SuwayomiClient:
     return SuwayomiClient(connection)
 
 
-def client_for(values: dict[str, str]) -> SuwayomiClient:
-    return _client(Connection(
-        values["suwayomi_url"], values["suwayomi_auth"],
-        values["suwayomi_username"], values["suwayomi_password"],
-    ))
+def client_for(values: dict[str, str]) -> SuwayomiClient | None:
+    """The saved connection, else the default address from the environment."""
+    if values.get("suwayomi_url"):
+        return _client(Connection(
+            values["suwayomi_url"], values["suwayomi_auth"],
+            values["suwayomi_username"], values["suwayomi_password"],
+        ))
+    if config.suwayomi_url:
+        return _client(Connection(config.suwayomi_url, default=True))
+    return None
+
+
+def merge_priority(order: str, values: dict[str, str]) -> str:
+    """A source order from the settings form, brought up to date: the form may
+    have been opened before Suwayomi sources were added or removed. Drops the
+    removed ones and keeps those it doesn't mention at their saved place."""
+    known = labels(values)
+    names = [name.strip() for name in order.split(",") if name.strip()]
+    names = [name for name in names if name in known or not is_suwayomi(name)]
+    place = 0
+    for name in values.get("source_priority", "").split(","):
+        if name in known and name not in names:
+            names.insert(place, name)
+        if name in names:
+            place = names.index(name) + 1
+    return ",".join(names)
 
 
 def labels(values: dict[str, str]) -> dict[str, str]:
@@ -721,9 +840,9 @@ def _source(client: SuwayomiClient, source_id: str, label: str, auto_link: bool)
 
 
 def configured_sources(values: dict[str, str], *, enabled_only: bool = True) -> list[SuwayomiSource]:
-    if not values.get("suwayomi_url"):
-        return []
     client = client_for(values)
+    if client is None:
+        return []
     return [
         _source(client, e["id"], e["name"], e.get("auto_link", False))
         for e in validate_sources(values.get("suwayomi_sources", "[]"))

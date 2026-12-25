@@ -23,7 +23,6 @@ from pullarr.jobs import tasks
 from pullarr.models import (
     Base, Download, DownloadStatus, Issue, RootFolder, Series, SeriesSourceLink,
 )
-from pullarr.schemas import SuwayomiTestIn
 from pullarr.sources import registry, suwayomi
 from pullarr.sources.base import SourceSeries, background_check
 from pullarr.sources.suwayomi import Connection, SuwayomiClient, SuwayomiSource, release_title
@@ -52,9 +51,10 @@ def entry(id, name, added=None):
 
 
 class Server:
-    def __init__(self, listings=None, issues=(), title="Batman (2016)", fetched_at=None):
+    def __init__(self, listings=None, issues=(), title="Batman (2016)", fetched_at=None, author=None):
         self.listings = listings if listings is not None else [[title]]  # pages of titles
         self.issues, self.title, self.fetched_at = list(issues), title, fetched_at
+        self.author = author
         self.asked, self.searched, self.error = [], [], ""
 
     def __call__(self, request):
@@ -70,6 +70,7 @@ class Server:
             "fetchSourceManga": lambda: {
                 "hasNextPage": v["page"] < len(self.listings),
                 "mangas": [{"title": t, "url": f"/m/{t}", "realUrl": None} for t in self.listings[v["page"] - 1]]},
+            "fetchManga: true": lambda: {"manga": {"author": self.author, "artist": None}},
             "fetchMangaAndChapters": lambda: {"chapters": self.issues},
             "fetchChapterPages": lambda: {
                 "pages": [f"/api/v1/manga/8/chapter/{v['chapter']}/page/{i}" for i in (0, 1)],
@@ -83,7 +84,7 @@ class Server:
                     self.searched.append((v["query"], v["page"]))
                 if self.error:
                     return httpx.Response(200, json={"errors": [{"message": f"Exception while fetching data (/x) : {self.error}"}]})
-                return httpx.Response(200, json={"data": {operation.strip(" {("): answer()}})
+                return httpx.Response(200, json={"data": {"fetchMangaAndChapters" if ": true" in operation else operation.strip(" {("): answer()}})
         raise AssertionError(query)
 
 
@@ -196,6 +197,46 @@ async def test_an_undated_listing_is_linked_only_when_its_issues_came_out_with_t
     assert (await source().find_series(["Saga"], series)).title == "Saga"
 
 
+UPLOADED = datetime(2025, 3, 1, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("author, numbers, added, linked", [
+    ("Fiona Staples, Brian Vaughan", range(1, 7), UPLOADED, True),
+    ("Brian K. Vaughan", range(1, 7), None, True),
+    ("Brian K. Vaughan", range(1, 6), UPLOADED, True),              # sites lack an issue here and there
+    ("Someone Else - Brian Staples", range(1, 7), UPLOADED, False),
+    (None, range(1, 7), UPLOADED, False),
+    ("Brian K. Vaughan", range(1, 20), UPLOADED, False),            # a longer run
+    ("Brian K. Vaughan", range(1, 4), UPLOADED, False),             # a shorter run
+    ("Brian K. Vaughan", range(1, 7), datetime(2020, 1, 1, tzinfo=timezone.utc), False),  # an older run
+])
+async def test_a_run_added_in_one_go_is_known_by_its_creators_and_issues(serve, author, numbers, added, linked):
+    server = serve(Server(listings=[["Saga"]], title="Saga", author=author, issues=[entry(n, f"#{n}", added) for n in numbers]))
+    series = Series(title="Saga", year=2024, creators="Fiona Staples\nBrian K. Vaughan", issues=[
+        Issue(number=n, display_number=str(n), released_at=day) for n, day in enumerate(MONTHLY, 1)])
+    assert (await source().find_series(["Saga"], series, unattended=True) is not None) is linked
+    series.creators = ""
+    server.asked.clear()
+    assert await source().find_series(["Saga"], series, unattended=True) is None
+    assert "fetchManga: true" not in server.asked
+
+
+async def test_two_listings_that_fit_are_left_to_the_user(serve):
+    server = serve(Server(title="Saga", author="Brian K. Vaughan", issues=[entry(n, f"#{n}") for n in range(1, 7)]))
+    server.listings = [["Saga", "The Saga"]]
+    series = Series(title="Saga", year=2024, creators="Brian K. Vaughan", issues=[
+        Issue(number=n, display_number=str(n), released_at=day) for n, day in enumerate(MONTHLY, 1)])
+    assert await source().find_series(["Saga"], series, unattended=True) is None
+
+
+async def test_a_listing_renamed_by_its_own_page_is_still_recognized(serve):
+    """XOXO's search says "Superman (2023)", its page "Superman (2023) Comic"."""
+    serve(Server(listings=[["Superman (2023) Comic"]], title="Superman (2023) Comic", issues=[entry(1, "Superman (2023) #1")]))
+    found = await source().find_series(["Superman"], Series(title="Superman", year=2023), unattended=True)
+    assert found.title == "Superman (2023)"
+    assert [r.title for r in await source().list_releases("/m")] == ["Superman #1 [2023 series]"]
+
+
 async def test_a_neighbouring_year_alone_does_not_link_unattended(serve):
     """Daredevil relaunched in 2022 and again in 2023."""
     def listing(year):
@@ -290,6 +331,7 @@ async def test_pages_are_packed_into_a_cbz(serve, tmp_path):
 @pytest.mark.parametrize("page, message", [
     (httpx.Response(200, content=b"<html>blocked</html>"), "page 1 of 2 is not an image"),
     (httpx.Response(302, headers={"Location": "http://elsewhere/"}), "did not deliver page 1 of 2"),
+    (httpx.Response(200, content=b""), "did not deliver page 1 of 2"),
 ])
 async def test_a_bad_page_fails_the_download_and_leaves_nothing(serve, tmp_path, page, message):
     serve(Server(issues=[entry(1, "#1")]), page)
@@ -466,25 +508,11 @@ def test_fallbacks_rank_after_getcomics_until_reordered():
 
 
 @pytest.mark.parametrize("change", [
-    {"suwayomi_url": "ftp://x"}, {"suwayomi_url": ""}, {"suwayomi_auth": "simple"}, {"suwayomi_sources": "{}"},
+    {"suwayomi_url": "ftp://x"}, {"suwayomi_auth": "simple"}, {"suwayomi_sources": "{}"},
 ])
 async def test_bad_settings_are_rejected(session, change):
-    with pytest.raises(HTTPException) as caught:
-        await settings_api.update_settings(change, session)
-    assert caught.value.status_code == 422
-
-
-async def test_connection_test_and_password_handling(serve, session):
-    serve(Server())
-    out = await settings_api.suwayomi_test(SuwayomiTestIn(url=URL), session)
-    assert out.version == "v2.4.2373" and [s.id for s in out.sources] == ["42"]
-    await settings_service.set_many(session, {"suwayomi_username": "u", "suwayomi_password": "right"})
-    await session.commit()
-    assert (await settings_api.get_settings(session))["suwayomi_password"] == settings_api.MASK
-    with pytest.raises(HTTPException) as caught:
-        await settings_api.suwayomi_test(SuwayomiTestIn(
-            url="http://elsewhere", auth="basic", username="u", password=settings_api.MASK), session)
-    assert caught.value.status_code == 422
+    with pytest.raises(ValueError):
+        await settings_service.set_many(session, change)
 
 
 @pytest.mark.parametrize("headers, error, message", [

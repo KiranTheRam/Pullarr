@@ -20,12 +20,16 @@ export function sourceLabel(name: string): string {
   return SOURCE_LABELS[name] ?? name;
 }
 
+/** Names the Suwayomi sources mentioned in a message or history entry, which
+ * hold their ids. Leaves addresses such as http://suwayomi:4567 alone. */
+export function nameSources(text: string): string {
+  return text.replace(/(?<![\w/.@])suwayomi:-?\d+(?![\d/])/g, sourceLabel);
+}
+
 export interface SuwayomiEntry {
   id: string;
   name: string;
   enabled: boolean;
-  /** Whether refreshes may link series on this site by title and year. */
-  auto_link: boolean;
 }
 
 export function suwayomiEntries(raw: string | undefined): SuwayomiEntry[] {

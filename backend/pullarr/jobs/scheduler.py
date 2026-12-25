@@ -1,13 +1,14 @@
 import asyncio
 import logging
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from ..db import session_scope
 from ..download.clients import selected_client
 from ..models import utcnow
+from ..sources import prowlarr
 from .. import settings_service
 from .monitor_runs import recover_interrupted_runs
 from .quarantine import cleanup_quarantine
@@ -32,11 +33,14 @@ async def start() -> None:
 
     _runs.clear()
     for name, seconds in (("monitor", _monitor_minutes(values) * 60), ("direct_queue", 10),
-                          ("torrent_sync", 20), ("quarantine_cleanup", 3600)):
+                          ("torrent_sync", 20), ("quarantine_cleanup", 3600),
+                          ("prowlarr_sync", 86400)):
         _runs[name] = Run()
         scheduler.add_job(
             _run, "interval", seconds=seconds, args=[name], name=name,
             id=name, max_instances=1, coalesce=True,
+            # also soon after a start, or a server restarted daily never syncs
+            **({"next_run_time": utcnow() + timedelta(minutes=2)} if name == "prowlarr_sync" else {}),
         )
     scheduler.start(paused=True)
     apply_schedule(values)
@@ -76,6 +80,10 @@ async def _run(name: str) -> None:
         elif name == "quarantine_cleanup":
             count = await cleanup_quarantine()
             run.detail = f"Expired {count} quarantined downloads"
+        elif name == "prowlarr_sync":
+            run.detail = await prowlarr.sync_daily()
+            if run.detail:
+                run.outcome = "warning"
         run.outcome = run.outcome or "done"
     except asyncio.CancelledError:
         run.outcome = "interrupted"

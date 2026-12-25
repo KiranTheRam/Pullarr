@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
-import { sourceLabel } from "../sources";
+import { nameSources, sourceLabel } from "../sources";
 import type { HistoryItem, JobItem, QueueItem } from "../api/types";
 import { EmptyState, QueryError, Spinner, statusPill, Toolbar } from "../components/common";
 
@@ -132,7 +132,7 @@ function Queue() {
               <td className="cell-qtitle">
                 {item.series_id ? <Link to={`/series/${item.series_id}`}>{item.title || item.series_title}</Link> : item.title || item.series_title}
                 {item.status === "needs_attention" && <div className="filepath">Map the downloaded files, then mark this item resolved.</div>}
-                {item.error && <div className="filepath">{item.error}</div>}
+                {item.error && <div className="filepath">{nameSources(item.error)}</div>}
               </td>
               <td className="cell-source">{sourceLabel(item.source_name)}</td>
               <td className="cell-type">
@@ -196,7 +196,7 @@ function History() {
       <tbody>{items.map((ev) => <tr key={ev.id}>
         <td className="cell-event"><span className={`pill ${statusPill[ev.event] ?? "gray"}`}>{ev.event}</span></td>
         <td className="cell-series">{ev.series_id ? <Link to={`/series/${ev.series_id}`}>{ev.series_title}</Link> : ev.series_title}</td>
-        <td className="cell-detail" style={{ color: "var(--text-dim)", overflowWrap: "anywhere" }}>{ev.detail}</td>
+        <td className="cell-detail" style={{ color: "var(--text-dim)", overflowWrap: "anywhere" }}>{nameSources(ev.detail)}</td>
         <td className="cell-source">{sourceLabel(ev.source_name)}</td><td className="cell-date">{new Date(ev.created_at).toLocaleString()}</td>
       </tr>)}</tbody>
     </DataTable>}
@@ -249,6 +249,7 @@ const schedules = {
   monitor: ["Series monitor", "Refreshes metadata when due, scans folders and searches for missing monitored issues."],
   direct_queue: ["Direct downloads", "Processes queued downloads and retries one release at a time."],
   torrent_sync: ["Torrent sync", "Checks enabled clients and imports completed transfers."],
+  prowlarr_sync: ["Prowlarr sync", "Copies new, renamed and removed indexers from Prowlarr."],
   quarantine_cleanup: ["Quarantine cleanup", "Deletes inactive downloads after the retention period in Sources."],
 };
 
@@ -294,7 +295,7 @@ function Schedule() {
               <td>
                 {status && <span className={`pill ${statusPill[status] ?? "gray"}`}>{status}</span>}{" "}
                 {time ? new Date(time).toLocaleString() : "No checks yet"}
-                {task.detail && <div className="schedule-note">{task.detail}</div>}
+                {task.detail && <div className="schedule-note">{nameSources(task.detail)}</div>}
               </td>
               <td>{task.next_run_at ? new Date(task.next_run_at).toLocaleString() : <span className="pill gray">Paused</span>}</td>
             </tr>;

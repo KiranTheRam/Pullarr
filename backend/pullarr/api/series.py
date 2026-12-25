@@ -78,7 +78,7 @@ async def add_series(body: AddSeriesIn, session: AsyncSession = Depends(get_sess
         detail="Initial series sync",
     )
     asyncio.get_running_loop().create_task(
-        refresh_series_full(series.id, grab_missing=body.search_now, job_id=job.id)
+        refresh_series_full(series.id, grab_missing=body.search_now, job_id=job.id, retry_sources=True)
     )
     return await get_series(series.id, session)
 
@@ -246,7 +246,7 @@ async def refresh_series(series_id: int, session: AsyncSession = Depends(get_ses
     if series is None:
         raise HTTPException(404, "Series not found")
     job = await create_job(session, JobKind.REFRESH_SERIES, series_id=series_id)
-    asyncio.get_running_loop().create_task(refresh_series_full(series_id, job_id=job.id))
+    asyncio.get_running_loop().create_task(refresh_series_full(series_id, job_id=job.id, retry_sources=True))
     return {"status": "refreshing", "job_id": job.id}
 
 
@@ -265,7 +265,7 @@ async def search_missing_issues(
     job = await create_job(session, JobKind.SEARCH_MISSING, series_id=series_id)
     asyncio.get_running_loop().create_task(
         refresh_series_full(
-            series_id, grab_missing=True, only_monitored=False, job_id=job.id
+            series_id, grab_missing=True, only_monitored=False, job_id=job.id, retry_sources=True
         )
     )
     return {"status": "searching", "job_id": job.id}

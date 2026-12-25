@@ -6,15 +6,16 @@ import { api, browserAuthMode, updateBrowserLogin } from "../api/client";
 import type {
   ApiKey,
   KavitaTestResult,
-  ProwlarrIndexer,
   RootFolder,
   Settings as SettingsType,
+  Suwayomi,
 } from "../api/types";
 import { FolderBrowser } from "../components/FolderBrowser";
-import { ProwlarrImport } from "../components/ProwlarrImport";
+import { ProwlarrSettings } from "../components/ProwlarrSettings";
 import { SuwayomiSettings } from "../components/SuwayomiSettings";
 import { SUWAYOMI_PREFIX, sourceLabel, suwayomiEntries } from "../sources";
-import { QueryError, Spinner, Toggle, Toolbar } from "../components/common";
+import { changedSettings } from "../settingsForm";
+import { ErrorNotice, QueryError, Spinner, Toggle, Toolbar } from "../components/common";
 
 interface TorznabConfig {
   id: string; name: string; url: string; api_key: string;
@@ -24,23 +25,12 @@ interface TorznabConfig {
 const newIndexerId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
-/** Torznab entries for indexers picked from Prowlarr. Names must be unique. */
-export function importedIndexers(existing: TorznabConfig[], found: ProwlarrIndexer[], apiKey: string): TorznabConfig[] {
-  const names = new Set(existing.map((entry) => entry.name));
-  return found.map(({ name, url, categories }) => {
-    let unique = name;
-    for (let n = 1; names.has(unique); n++) unique = `${name} (Prowlarr${n > 1 ? ` ${n}` : ""})`;
-    names.add(unique);
-    return { id: newIndexerId(), name: unique, url, api_key: apiKey, categories, search_type: "search", enabled: true };
-  });
-}
-
 function TorznabSettings({ form, setForm }: { form: SettingsType; setForm: (value: SettingsType) => void }) {
   const entries: TorznabConfig[] = JSON.parse(form.torznab_indexers || "[]");
   const update = (next: TorznabConfig[]) => setForm({ ...form, torznab_indexers: JSON.stringify(next) });
   return <div className="settings-section">
-    <h3>Torznab indexers</h3>
-    <p className="section-hint">Add a Torznab API URL from Prowlarr or another torrent indexer. Enable a torrent download client below to search and download releases. Re-enter an indexer's API key after changing its URL.</p>
+    <h3>Other Torznab indexers (optional)</h3>
+    <p className="section-hint">Add Torznab API URLs by hand, for example from Jackett. Indexers in Prowlarr are easier to use through Prowlarr above. Enable a torrent download client below to search and download releases. Re-enter an indexer's API key after changing its URL.</p>
     {entries.map((entry, index) => {
       const set = (patch: Partial<TorznabConfig>) => update(entries.map((item, i) => i === index ? { ...item, ...patch } : item));
       return <fieldset key={entry.id} style={{ marginBottom: 16 }}>
@@ -48,15 +38,13 @@ function TorznabSettings({ form, setForm }: { form: SettingsType; setForm: (valu
         <Toggle label="Enable indexer" on={entry.enabled} onChange={(enabled) => set({ enabled })} />
         {([ ["name", "Name"], ["url", "Torznab API URL"], ["api_key", "API key"], ["categories", "Categories"] ] as const).map(([key, label]) => <div className="form-row" key={key}>
           <label htmlFor={`${entry.id}-${key}`}>{label}</label>
-          <input id={`${entry.id}-${key}`} type={key === "api_key" ? "password" : "text"} placeholder={key === "url" ? "http://prowlarr:9696/all/api" : ""} value={entry[key]} onChange={(e) => set({ [key]: e.target.value })} />
+          <input id={`${entry.id}-${key}`} type={key === "api_key" ? "password" : "text"} placeholder={key === "url" ? "http://jackett:9117/api/v2.0/indexers/example/results/torznab/api" : ""} value={entry[key]} onChange={(e) => set({ [key]: e.target.value })} />
         </div>)}
         <div className="form-row"><label htmlFor={`${entry.id}-type`}>Search type</label><select id={`${entry.id}-type`} value={entry.search_type} onChange={(e) => set({ search_type: e.target.value })}><option value="search">Search</option><option value="book">Book</option></select></div>
         <button className="btn sm" onClick={() => update(entries.filter((_, i) => i !== index))}>Remove indexer</button>
       </fieldset>;
     })}
     <button className="btn" onClick={() => update([...entries, { id: newIndexerId(), name: "", url: "", api_key: "", categories: "7030", search_type: "search", enabled: true }])}>Add Torznab indexer</button>
-    <ProwlarrImport addedUrls={entries.map((entry) => entry.url)}
-      onAdd={(found, apiKey) => update([...entries, ...importedIndexers(entries, found, apiKey)])} />
     <div className="form-row"><label htmlFor="torrent-templates">Default query templates</label><textarea id="torrent-templates" value={form.torrent_query_templates ?? "{series} {issue}"} onChange={(e) => setForm({ ...form, torrent_query_templates: e.target.value })} /></div>
     <p className="section-hint">One variant per line. Tokens: {"{series}, {issue}, {year}"}; padding: {"{issue:03d}"}. Example: {"{series} Tome {issue}"} or {"{series} T{issue:02d}"}. Override these on a series page. Automatic grabs require the rendered title and issue query to match the release title.</p>
   </div>;
@@ -281,9 +269,12 @@ const SOURCE_HINTS: Record<string, string> = {
 export function SourcePriority({
   form,
   setForm,
+  switchSite,
 }: {
   form: SettingsType;
   setForm: (f: SettingsType) => void;
+  /** Saves at once: a Suwayomi site is not part of this form. */
+  switchSite: (id: string, enabled: boolean) => void;
 }) {
   const extensions = new Map(
     suwayomiEntries(form.suwayomi_sources).map((entry) => [SUWAYOMI_PREFIX + entry.id, entry]),
@@ -334,13 +325,9 @@ export function SourcePriority({
             <Toggle
               label={`Enable ${label}`}
               on={enabled}
-              onChange={(v) => setForm(extension
-                ? {
-                    ...form,
-                    suwayomi_sources: JSON.stringify([...extensions.values()].map((entry) =>
-                      entry.id === extension.id ? { ...entry, enabled: v } : entry)),
-                  }
-                : { ...form, [`source_${name}_enabled`]: v ? "true" : "false" })}
+              onChange={(v) => extension
+                ? switchSite(extension.id, v)
+                : setForm({ ...form, [`source_${name}_enabled`]: v ? "true" : "false" })}
             />
           </div>
         );
@@ -527,11 +514,17 @@ export default function Settings() {
     if (saved && hash === "#automation") document.getElementById("automation")?.scrollIntoView();
   }, [hash, Boolean(saved)]);
 
+  // Only the edits are kept, on top of what is saved. Suwayomi and Prowlarr
+  // save their changes at once, which must not discard what is typed here.
   const [draft, setDraft] = useState<SettingsType | null>(() => settingsDraft);
-  const form = draft ?? saved ?? {};
-  const setForm = (value: SettingsType) => { settingsDraft = value; setDraft(value); };
+  const form: SettingsType = { ...saved, ...draft };
+  const edits = saved ? changedSettings(form, saved) : {};
+  const setForm = (value: SettingsType) => {
+    settingsDraft = changedSettings(value, saved ?? {});
+    setDraft(settingsDraft);
+  };
   const discardDraft = () => { settingsDraft = null; setDraft(null); };
-  const dirty = Boolean(saved) && JSON.stringify(form) !== JSON.stringify(saved);
+  const dirty = Object.keys(edits).length > 0;
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (dirty) event.preventDefault();
@@ -541,13 +534,22 @@ export default function Settings() {
   }, [dirty]);
 
   const save = useMutation({
-    mutationFn: () => api.put<SettingsType>("/settings", form),
+    mutationFn: () => api.put<SettingsType>("/settings", edits),
     onSuccess: (data) => {
       queryClient.setQueryData(["settings"], data);
       queryClient.invalidateQueries({ queryKey: ["schedule"] });
       queryClient.invalidateQueries({ queryKey: ["source-labels"] });
       queryClient.invalidateQueries({ queryKey: ["sources"] });
       discardDraft();
+    },
+  });
+
+  const switchSite = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      api.patch<Suwayomi>(`/suwayomi/sites/${encodeURIComponent(id)}`, { enabled }),
+    onSuccess: (overview) => {
+      queryClient.setQueryData(["suwayomi"], overview);
+      return queryClient.invalidateQueries({ queryKey: ["settings"] });
     },
   });
 
@@ -714,7 +716,9 @@ export default function Settings() {
           <p className="section-hint">
             Releases are found and downloaded from the highest-priority enabled source.
           </p>
-          <SourcePriority form={form} setForm={setForm} />
+          <ErrorNotice error={switchSite.error} />
+          <SourcePriority form={form} setForm={setForm}
+            switchSite={(id, enabled) => switchSite.mutate({ id, enabled })} />
           <div className="form-row">
             <label>GetComics base URL</label>
             {text("getcomics_base_url")}
@@ -758,7 +762,8 @@ export default function Settings() {
           </div>
         </div>
 
-        <SuwayomiSettings form={form} setForm={setForm} />
+        <SuwayomiSettings saved={saved} />
+        <ProwlarrSettings torrentsEnabled={saved.qbittorrent_enabled === "true" || saved.transmission_enabled === "true"} />
         <TorznabSettings form={form} setForm={setForm} />
 
         {form.qbittorrent_enabled === "true" && form.transmission_enabled === "true" && (

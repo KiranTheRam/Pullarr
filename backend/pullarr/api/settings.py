@@ -15,14 +15,10 @@ from ..schemas import (
     KavitaTestIn,
     KavitaTestOut,
     MetronTestIn,
-    ProwlarrImportIn,
-    ProwlarrIndexerOut,
-    SuwayomiSourceOut,
-    SuwayomiTestIn,
-    SuwayomiTestOut,
     TorrentClientTestIn,
     WebhookTestIn,
 )
+from ..sources import prowlarr, suwayomi
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -37,6 +33,7 @@ SECRET_DESTINATIONS = {
     "qbittorrent_password": ("qbittorrent_url", "qbittorrent_username"),
     "transmission_password": ("transmission_url", "transmission_username"),
     "suwayomi_password": ("suwayomi_url", "suwayomi_username"),
+    "prowlarr_api_key": ("prowlarr_url",),
 }
 
 
@@ -62,8 +59,16 @@ async def get_settings(session: AsyncSession = Depends(get_session)) -> dict[str
 async def update_settings(
     body: dict[str, str], session: AsyncSession = Depends(get_session)
 ) -> dict[str, str]:
+    """Save settings; keys left out keep their value. Keys of Suwayomi and
+    Prowlarr are ignored here: those have their own endpoints."""
+    async with settings_service.editing():
+        return await _update_settings(body, session)
+
+
+async def _update_settings(body: dict[str, str], session: AsyncSession) -> dict[str, str]:
     # ignore masked secrets that the user did not change
-    to_save = {k: v for k, v in body.items() if v != MASK}
+    to_save = {k: v for k, v in body.items()
+               if v != MASK and k not in settings_service.MANAGED_KEYS}
     current = await settings_service.get_all(session)
     merged = {**current, **to_save}
     for key, fields in SECRET_DESTINATIONS.items():
@@ -73,8 +78,9 @@ async def update_settings(
         if "torznab_indexers" in to_save:
             from ..sources.torznab import restore_keys
             to_save["torznab_indexers"] = restore_keys(
-                to_save["torznab_indexers"], await settings_service.get(session, "torznab_indexers")
-            )
+                prowlarr.without_adopted(to_save["torznab_indexers"], current), current["torznab_indexers"])
+        if "source_priority" in to_save:
+            to_save["source_priority"] = suwayomi.merge_priority(to_save["source_priority"], current)
         await settings_service.set_many(session, to_save)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -97,51 +103,6 @@ async def webhook_test(body: WebhookTestIn, session: AsyncSession = Depends(get_
     if not ok:
         raise HTTPException(400, "Webhook endpoint rejected the test event or is unreachable")
     return {"ok": True}
-
-
-@router.post("/suwayomi/test", response_model=SuwayomiTestOut)
-async def suwayomi_test(body: SuwayomiTestIn, session: AsyncSession = Depends(get_session)):
-    """Verify the connection and return the sources installed in Suwayomi, so
-    the settings page can offer them as Pullarr sources."""
-    from ..sources import suwayomi
-
-    password = body.password
-    if password == MASK:
-        password = retained_secret(await settings_service.get_all(session), "suwayomi_password", {
-            "suwayomi_url": body.url, "suwayomi_username": body.username,
-        })
-    try:
-        suwayomi.validate_url(body.url)
-        if body.auth not in suwayomi.AUTH_MODES:
-            raise ValueError("Unknown Suwayomi login type")
-        client = suwayomi.SuwayomiClient(
-            suwayomi.Connection(body.url, body.auth, body.username, password))
-        version = await client.server_version()
-        found = await client.list_sources()
-    except (suwayomi.SuwayomiError, ValueError) as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return SuwayomiTestOut(
-        ok=True, version=version, warning=suwayomi.version_warning(version),
-        sources=[
-            SuwayomiSourceOut(
-                id=str(s["id"]), name=str(s.get("displayName") or s.get("name") or s["id"]),
-                lang=str(s.get("lang") or ""), nsfw=s.get("contentWarning") == "NSFW",
-            )
-            for s in found
-        ],
-    )
-
-
-@router.post("/prowlarr/indexers", response_model=list[ProwlarrIndexerOut])
-async def prowlarr_indexers(body: ProwlarrImportIn):
-    """List Prowlarr's torrent indexers for the settings page to add. The
-    connection itself is not saved."""
-    from ..sources.prowlarr import ProwlarrError, list_indexers
-
-    try:
-        return await list_indexers(body.url, body.api_key)
-    except ProwlarrError as exc:
-        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/qbittorrent/test")

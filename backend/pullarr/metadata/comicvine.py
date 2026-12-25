@@ -65,6 +65,14 @@ def parse_issue_number(value: str | None) -> float | None:
     return float(m.group(1)) if m else None
 
 
+def _main_creators(volume: dict) -> list[str]:
+    """Who worked on at least a quarter of the issues. Long runs credit
+    hundreds of people, many of them for one story."""
+    issues = volume.get("count_of_issues") or 0
+    return [str(p["name"]) for p in volume.get("people") or []
+            if p.get("name") and str(p.get("count") or "").isdigit() and int(p["count"]) * 4 >= issues]
+
+
 def _plain_numeric_label(value: str) -> bool:
     return value == "½" or re.fullmatch(r"\d+(?:\.\d+)?", value) is not None
 
@@ -153,6 +161,7 @@ class ComicVineProvider(MetadataProvider):
             cover_url=image.get("medium_url") or image.get("original_url") or "",
             genres=[],
             total_issues=volume.get("count_of_issues"),
+            creators=_main_creators(volume),
             deck=_clean_html(volume.get("deck")),
         )
 
@@ -189,7 +198,8 @@ class ComicVineProvider(MetadataProvider):
     async def get_series(self, provider_id: str) -> SeriesMetadata | None:
         try:
             data = await self._get(f"volume/4050-{int(provider_id)}", {
-                "field_list": VOLUME_FIELDS,
+                # lists of volumes don't have the people
+                "field_list": VOLUME_FIELDS + ",people",
             })
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:

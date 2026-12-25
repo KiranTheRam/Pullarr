@@ -1,6 +1,7 @@
 import { Icon } from "./Icon";
 import { useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
+import { nameSources } from "../sources";
 
 export function Toolbar({ title, className = "", children }: {
   title?: string;
@@ -39,6 +40,14 @@ export function QueryError({ error, retry }: { error: unknown; retry?: () => voi
       {retry && <button className="btn sm" onClick={retry}>Retry</button>}
     </div>
   );
+}
+
+export function ErrorNotice({ error, retry }: { error: unknown; retry?: () => void }) {
+  if (!error) return null;
+  return <div className="error-banner" role="alert">
+    {error instanceof Error ? nameSources(error.message) : "Request failed. Please try again."}
+    {retry && <button className="btn sm" style={{ marginLeft: 12 }} onClick={retry}>Retry</button>}
+  </div>;
 }
 
 export function Modal({
@@ -109,8 +118,10 @@ export function Modal({
   );
 }
 
-export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
-  return <button type="button" role="switch" aria-label={label} aria-checked={on} className={`toggle${on ? " on" : ""}`} onClick={() => onChange(!on)} />;
+export function Toggle({ on, onChange, label, disabled }: {
+  on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean;
+}) {
+  return <button type="button" role="switch" disabled={disabled} aria-label={label} aria-checked={on} className={`toggle${on ? " on" : ""}`} onClick={() => onChange(!on)} />;
 }
 
 export function formatBytes(bytes: number): string {
